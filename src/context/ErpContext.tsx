@@ -1,0 +1,2396 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut as fbSignOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import type {
+  Bill,
+  BillLineItem,
+  BillPaymentRecord,
+  BillStatus,
+  Complaint,
+  ComplaintPartUsed,
+  ComplaintStatus,
+  CurrencyCode,
+  Customer,
+  DiscountType,
+  ErpUser,
+  InventoryItem,
+  LanguageCode,
+  Organization,
+  OrgInvite,
+  OrgMember,
+  PaymentMethod,
+  PaymentReminder,
+  ReminderChannel,
+  ReminderStatus,
+  ReminderTone,
+  ThemePreference,
+  UserPermissions,
+  UserRole,
+  WorkspaceMode,
+} from '../types/erp';
+import {
+  addDaysToIsoDate,
+  applyPaymentToBill,
+  buildNextBillPayments,
+  calculateBillTotals,
+  DEFAULT_INVOICE_MOTTO,
+  DEFAULT_TERMS_AND_CONDITIONS,
+  getEffectiveBillPayments,
+  getTodayIsoDate,
+  normalizePaymentMethod,
+  roundCurrency,
+  SCHEMA_LIMITS,
+  validateCloseComplaintInput,
+  validateComplaintInput,
+} from '../utils/billingLogic';
+import {
+  applyInventoryDeltas,
+  attachInventoryIdsToBillItems,
+  computeBillInventoryDeltas,
+  computeComplaintInventoryDeltas,
+  MAX_INVENTORY_QUANTITY,
+  normalizeComplaintParts,
+  roundQuantity,
+  validateInventoryItemInput,
+} from '../utils/inventoryLogic';
+import {
+  clearLoginRateLimit,
+  type ErpBackupSnapshot,
+  getLoginLockoutRemainingMs,
+  LOGIN_RATE_LIMIT_STORAGE_KEY,
+  mapAuthErrorToGenericMessage,
+  recordFailedLoginAttempt,
+  sanitizeMultilineText,
+  sanitizeText,
+} from '../utils/security';
+import {
+  applyThemeToDocument,
+  getStoredTheme,
+  saveStoredTheme,
+  THEME_STORAGE_KEY,
+} from '../utils/theme';
+import {
+  applyLanguageToDocument,
+  getStoredLanguage,
+  LANGUAGE_STORAGE_KEY,
+  saveStoredLanguage,
+  translate,
+  type TranslationKey,
+} from '../utils/i18n';
+import { DEFAULT_DIVISION } from '../utils/divisions';
+import {
+  FULL_ADMIN_PERMISSIONS,
+  getCollectionReadAccess,
+  normalizePermissions,
+  resolveMemberPermissions,
+} from '../utils/permissions';
+import {
+  clearInMemoryTranslationCache,
+  prefetchDynamicTranslations,
+} from '../utils/dynamicTranslator';
+
+function purgeClientErpStorage(): void {
+  clearInMemoryTranslationCache();
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem('meridian_erp_demo_v2');
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i);
+        if (
+          k &&
+          k !== THEME_STORAGE_KEY &&
+          k !== LANGUAGE_STORAGE_KEY &&
+          (k.startsWith('priya_erp_') || k.startsWith('meridian_erp_'))
+        ) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of keysToRemove) {
+        window.localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore storage access errors in restricted WebViews
+  }
+
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < window.sessionStorage.length; i += 1) {
+        const k = window.sessionStorage.key(i);
+        if (k && k !== LOGIN_RATE_LIMIT_STORAGE_KEY && (k.startsWith('priya_erp_') || k.startsWith('meridian_erp_'))) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of keysToRemove) {
+        window.sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function makeSafeId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${Date.now().toString(36)}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function tsToIso(value: unknown): string {
+  if (value instanceof Timestamp) {
+    return value.toDate().toISOString();
+  }
+  if (typeof value === 'string') return value;
+  return new Date().toISOString();
+}
+
+export interface CreateBillPayload {
+  billNumber: string;
+  customerId: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  customerAddress: string;
+  division: string;
+  currency: CurrencyCode;
+  issueDate: string;
+  dueDate: string;
+  paymentTerms: string;
+  items: BillLineItem[];
+  discountType: DiscountType;
+  discountValue: number;
+  taxRate: number;
+  previousPendingAmount?: number;
+  previousPendingBillIds?: string[];
+  previousPendingBillNumbers?: string;
+  status: 'draft' | 'issued';
+  paymentReceivedBy?: string;
+  paymentMethod?: PaymentMethod;
+  notes: string;
+}
+
+export interface RecordPaymentDetails {
+  paymentReceivedBy?: string;
+  paymentMethod?: PaymentMethod;
+  paymentDate?: string;
+}
+
+export interface CreateCustomerPayload {
+  name: string;
+  company: string;
+  email: string;
+  phone: string;
+  billingAddress: string;
+  taxId: string;
+}
+
+export interface SendReminderPayload {
+  bill: Bill;
+  channel: ReminderChannel;
+  tone: ReminderTone;
+  subject: string;
+  message: string;
+  nextReminderDate: string;
+  status: 'sent' | 'scheduled';
+}
+
+export interface CreateComplaintPayload {
+  complaintNumber: string;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  customerAddress: string;
+  division: string;
+  issueDescription: string;
+  reportedDate: string;
+  status: 'open' | 'in_progress';
+  assignedTo: string;
+}
+
+export interface CloseComplaintPayload {
+  workDone: string;
+  partsUsed?: ComplaintPartUsed[];
+  amountReceived: number;
+  closedDate: string;
+  assignedTo: string;
+}
+
+export interface CreateInventoryItemPayload {
+  name: string;
+  sku: string;
+  category: string;
+  unit: string;
+  unitPrice: number;
+  quantity: number;
+  lowStockThreshold: number;
+  notes: string;
+}
+
+interface ErpContextValue {
+  mode: WorkspaceMode;
+  user: ErpUser | null;
+  organization: Organization | null;
+  members: OrgMember[];
+  sentInvites: OrgInvite[];
+  incomingInvites: OrgInvite[];
+  customers: Customer[];
+  bills: Bill[];
+  reminders: PaymentReminder[];
+  complaints: Complaint[];
+  inventory: InventoryItem[];
+  theme: ThemePreference;
+  setTheme: (pref: ThemePreference) => void;
+  language: LanguageCode;
+  setLanguage: (lang: LanguageCode) => void;
+  t: (key: TranslationKey) => string;
+  currentUserRole: UserRole;
+  currentUserPermissions: UserPermissions;
+  isBusy: boolean;
+  authError: string | null;
+  toastMessage: string | null;
+  clearToast: () => void;
+  clearAuthError: () => void;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signInWithGoogle: () => Promise<void>;
+  signOut: () => Promise<void>;
+  createBill: (payload: CreateBillPayload) => Promise<Bill>;
+  updateBill: (existingBill: Bill, payload: CreateBillPayload) => Promise<Bill>;
+  issueDraftBill: (bill: Bill) => Promise<void>;
+  recordPayment: (bill: Bill, amount: number, details?: RecordPaymentDetails) => Promise<void>;
+  updateBillPaymentDetails: (bill: Bill, details: RecordPaymentDetails) => Promise<void>;
+  voidBill: (bill: Bill) => Promise<void>;
+  deleteBill: (billId: string) => Promise<void>;
+  createCustomer: (payload: CreateCustomerPayload) => Promise<Customer>;
+  updateCustomer: (customerId: string, payload: CreateCustomerPayload) => Promise<void>;
+  sendAndLogReminder: (payload: SendReminderPayload) => Promise<PaymentReminder>;
+  markReminderStatus: (reminder: PaymentReminder, nextStatus: ReminderStatus) => Promise<void>;
+  snoozeBillReminder: (bill: Bill, nextReminderDate: string) => Promise<void>;
+  createComplaint: (payload: CreateComplaintPayload) => Promise<Complaint>;
+  updateComplaint: (existingComplaint: Complaint, payload: CreateComplaintPayload) => Promise<Complaint>;
+  closeComplaint: (complaint: Complaint, payload: CloseComplaintPayload) => Promise<void>;
+  reopenComplaint: (complaint: Complaint) => Promise<void>;
+  deleteComplaint: (complaintId: string) => Promise<void>;
+  createInventoryItem: (payload: CreateInventoryItemPayload) => Promise<InventoryItem>;
+  updateInventoryItem: (existingItem: InventoryItem, payload: CreateInventoryItemPayload) => Promise<InventoryItem>;
+  adjustInventoryStock: (item: InventoryItem, delta: number) => Promise<void>;
+  deleteInventoryItem: (itemId: string) => Promise<void>;
+  updateOrganization: (patch: Partial<Organization>) => Promise<void>;
+  inviteMember: (email: string, role: UserRole, permissions?: UserPermissions) => Promise<void>;
+  updateMemberPermissions: (memberUid: string, role: UserRole, permissions: UserPermissions) => Promise<void>;
+  revokeInvite: (invite: OrgInvite) => Promise<void>;
+  acceptInvite: (invite: OrgInvite) => Promise<void>;
+  restoreBackupSnapshot: (snapshot: ErpBackupSnapshot) => Promise<void>;
+}
+
+const ErpContext = createContext<ErpContextValue | null>(null);
+
+export function ErpProvider({ children }: { children: React.ReactNode }) {
+  const [mode, setMode] = useState<WorkspaceMode>('loading');
+  const [user, setUser] = useState<ErpUser | null>(null);
+  const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
+  const [organization, setOrganization] = useState<Organization | null>(null);
+  const [members, setMembers] = useState<OrgMember[]>([]);
+  const [membersLoaded, setMembersLoaded] = useState(false);
+  const [sentInvites, setSentInvites] = useState<OrgInvite[]>([]);
+  const [incomingInvites, setIncomingInvites] = useState<OrgInvite[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [bills, setBills] = useState<Bill[]>([]);
+  const [reminders, setReminders] = useState<PaymentReminder[]>([]);
+  const [complaints, setComplaints] = useState<Complaint[]>([]);
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
+  const [theme, setThemeState] = useState<ThemePreference>(() => getStoredTheme());
+  const [language, setLanguageState] = useState<LanguageCode>(() => getStoredLanguage());
+  const [isBusy, setIsBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const setTheme = useCallback((pref: ThemePreference) => {
+    setThemeState(pref);
+    saveStoredTheme(pref);
+    applyThemeToDocument(pref);
+  }, []);
+
+  const setLanguage = useCallback((lang: LanguageCode) => {
+    setLanguageState(lang);
+    saveStoredLanguage(lang);
+    applyLanguageToDocument(lang);
+  }, []);
+
+  const t = useCallback((key: TranslationKey) => translate(language, key), [language]);
+
+  useEffect(() => {
+    applyLanguageToDocument(language);
+  }, [language]);
+
+  useEffect(() => {
+    if (language === 'en') return;
+    const textsToPrefetch: string[] = [];
+    if (organization) {
+      if (organization.name) textsToPrefetch.push(organization.name);
+      if (organization.address) textsToPrefetch.push(organization.address);
+      if (organization.paymentInstructions) textsToPrefetch.push(organization.paymentInstructions);
+    }
+    if (user?.displayName) textsToPrefetch.push(user.displayName);
+    for (const m of members) {
+      if (m.displayName) textsToPrefetch.push(m.displayName);
+    }
+    for (const c of customers) {
+      if (c.name) textsToPrefetch.push(c.name);
+      if (c.company) textsToPrefetch.push(c.company);
+      if (c.billingAddress) textsToPrefetch.push(c.billingAddress);
+    }
+    for (const b of bills) {
+      if (b.customerName) textsToPrefetch.push(b.customerName);
+      if (b.customerAddress) textsToPrefetch.push(b.customerAddress);
+      if (b.paymentReceivedBy) textsToPrefetch.push(b.paymentReceivedBy);
+      if (Array.isArray(b.payments)) {
+        for (const p of b.payments) {
+          if (p.receivedBy) textsToPrefetch.push(p.receivedBy);
+        }
+      }
+      if (b.notes) textsToPrefetch.push(b.notes);
+      for (const item of b.items) {
+        if (item.description) textsToPrefetch.push(item.description);
+      }
+    }
+    for (const cmp of complaints) {
+      if (cmp.customerName) textsToPrefetch.push(cmp.customerName);
+      if (cmp.customerAddress) textsToPrefetch.push(cmp.customerAddress);
+      if (cmp.issueDescription) textsToPrefetch.push(cmp.issueDescription);
+      if (cmp.workDone) textsToPrefetch.push(cmp.workDone);
+      if (cmp.assignedTo) textsToPrefetch.push(cmp.assignedTo);
+      if (cmp.partsUsed) {
+        for (const p of cmp.partsUsed) {
+          if (p.itemName) textsToPrefetch.push(p.itemName);
+        }
+      }
+    }
+    for (const inv of inventory) {
+      if (inv.name) textsToPrefetch.push(inv.name);
+      if (inv.notes) textsToPrefetch.push(inv.notes);
+    }
+    for (const rem of reminders) {
+      if (rem.customerName) textsToPrefetch.push(rem.customerName);
+      if (rem.subject) textsToPrefetch.push(rem.subject);
+    }
+    if (textsToPrefetch.length > 0) {
+      prefetchDynamicTranslations(language, textsToPrefetch);
+    }
+  }, [language, organization, user?.displayName, members, customers, bills, complaints, inventory, reminders]);
+
+  useEffect(() => {
+    applyThemeToDocument(theme);
+    if (theme !== 'system' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleChange = () => applyThemeToDocument('system');
+    mq.addEventListener?.('change', handleChange);
+    return () => mq.removeEventListener?.('change', handleChange);
+  }, [theme]);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+  }, []);
+
+  const clearToast = useCallback(() => {
+    setToastMessage(null);
+  }, []);
+
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+  }, []);
+
+  const clearAllCachedErpState = useCallback(() => {
+    setUser(null);
+    setActiveOrgId(null);
+    setOrganization(null);
+    setMembers([]);
+    setMembersLoaded(false);
+    setSentInvites([]);
+    setIncomingInvites([]);
+    setCustomers([]);
+    setBills([]);
+    setReminders([]);
+    setComplaints([]);
+    setInventory([]);
+    setToastMessage(null);
+    purgeClientErpStorage();
+  }, []);
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = window.setTimeout(() => setToastMessage(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [toastMessage]);
+
+  const bootstrapFirebaseWorkspace = useCallback(async (fbUser: User) => {
+    const uid = fbUser.uid;
+    const email = (fbUser.email || '').trim().toLowerCase();
+    const displayName = (fbUser.displayName || email.split('@')[0] || 'Business Owner').slice(0, 120);
+
+    const userRef = doc(db, 'users', uid);
+    let orgIdToUse: string | null = null;
+
+    try {
+      const userSnap = await getDoc(userRef);
+      if (userSnap.exists()) {
+        const data = userSnap.data();
+        if (typeof data.activeOrgId === 'string' && SCHEMA_LIMITS.idPattern.test(data.activeOrgId)) {
+          orgIdToUse = data.activeOrgId;
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+    }
+
+    // Check if user has a pending invite before creating a brand-new org
+    if (!orgIdToUse && email) {
+      try {
+        const invitesQuery = query(
+          collection(db, 'orgInvites'),
+          where('email', '==', email),
+          limit(10)
+        );
+        const inviteSnaps = await getDocs(invitesQuery);
+        const pendingInviteDoc = inviteSnaps.docs.find((d) => d.data().status === 'pending');
+        if (pendingInviteDoc) {
+          const invData = pendingInviteDoc.data();
+          const targetOrgId = String(invData.orgId);
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'orgInvites', pendingInviteDoc.id), {
+            status: 'accepted',
+            updatedAt: serverTimestamp(),
+          });
+          const inviteRole: UserRole = invData.role === 'admin' ? 'admin' : 'staff';
+          const memberPayload: Record<string, unknown> = {
+            uid,
+            orgId: targetOrgId,
+            email,
+            displayName,
+            role: inviteRole,
+            inviteId: pendingInviteDoc.id,
+            joinedAt: serverTimestamp(),
+          };
+          if (invData.permissions && typeof invData.permissions === 'object') {
+            memberPayload.permissions = normalizePermissions(invData.permissions as Partial<UserPermissions>);
+          }
+          batch.set(doc(db, 'organizations', targetOrgId, 'members', uid), memberPayload);
+          batch.set(userRef, {
+            uid,
+            email,
+            displayName,
+            activeOrgId: targetOrgId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+          orgIdToUse = targetOrgId;
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'orgInvites');
+      }
+    }
+
+    // Otherwise bootstrap a fresh shared organization atomically
+    if (!orgIdToUse) {
+      const newOrgId = makeSafeId('org');
+      const companyTitle = `${displayName.split(' ')[0]}'s Business`.slice(0, 120);
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'organizations', newOrgId), {
+          name: companyTitle,
+          taxId: '',
+          currency: 'INR',
+          defaultTaxRate: 0,
+          defaultPaymentTermsDays: 15,
+          invoicePrefix: '',
+          headerMotto: DEFAULT_INVOICE_MOTTO,
+          mobileNo: '',
+          defaultDivision: DEFAULT_DIVISION,
+          termsAndConditions: DEFAULT_TERMS_AND_CONDITIONS,
+          address: '',
+          paymentInstructions: '',
+          reminderBeforeDays: 3,
+          reminderAfterDays: 7,
+          ownerId: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'organizations', newOrgId, 'members', uid), {
+          uid,
+          orgId: newOrgId,
+          email,
+          displayName,
+          role: 'admin',
+          inviteId: '',
+          joinedAt: serverTimestamp(),
+        });
+        batch.set(userRef, {
+          uid,
+          email,
+          displayName,
+          activeOrgId: newOrgId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        orgIdToUse = newOrgId;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `organizations/${newOrgId}`);
+      }
+    }
+
+    setUser({
+      uid,
+      email,
+      displayName,
+      photoURL: fbUser.photoURL,
+    });
+    setActiveOrgId(orgIdToUse);
+    setMode('firebase');
+  }, []);
+
+  // Auth readiness gate
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser) {
+        setIsBusy(true);
+        void bootstrapFirebaseWorkspace(fbUser)
+          .catch((err) => {
+            setAuthError(err instanceof Error ? err.message : 'Unable to initialize ERP workspace.');
+            clearAllCachedErpState();
+            setMode('signed_out');
+          })
+          .finally(() => setIsBusy(false));
+      } else {
+        clearAllCachedErpState();
+        setMode('signed_out');
+      }
+    });
+
+    return () => unsubscribe();
+  }, [bootstrapFirebaseWorkspace, clearAllCachedErpState]);
+
+  const currentMember = useMemo(() => {
+    if (!user) return null;
+    return members.find((m) => m.uid === user.uid) || null;
+  }, [members, user]);
+
+  const currentUserRole: UserRole = useMemo(() => {
+    if (!user) return 'staff';
+    if (currentMember) return currentMember.role === 'admin' ? 'admin' : 'staff';
+    return 'staff';
+  }, [currentMember, user]);
+
+  const currentUserPermissions: UserPermissions = useMemo(() => {
+    if (!user) return { ...FULL_ADMIN_PERMISSIONS };
+    return resolveMemberPermissions(currentUserRole, currentMember?.permissions);
+  }, [currentMember, currentUserRole, user]);
+
+  const collectionReadAccess = useMemo(
+    () => getCollectionReadAccess(currentUserRole, currentUserPermissions),
+    [currentUserRole, currentUserPermissions]
+  );
+
+  // Core Firestore subscriptions (organization metadata, members, invites)
+  useEffect(() => {
+    if (mode !== 'firebase' || !activeOrgId || !user) return;
+    setMembersLoaded(false);
+
+    const orgPath = `organizations/${activeOrgId}`;
+    const unsubOrg = onSnapshot(
+      doc(db, 'organizations', activeOrgId),
+      (snap) => {
+        if (snap.exists()) {
+          const d = snap.data();
+          setOrganization({
+            id: snap.id,
+            name: String(d.name || 'My Business'),
+            taxId: String(d.taxId || ''),
+            currency: (d.currency || 'INR') as CurrencyCode,
+            defaultTaxRate: Number(d.defaultTaxRate ?? 0),
+            defaultPaymentTermsDays: Number(d.defaultPaymentTermsDays ?? 15),
+            invoicePrefix: String(d.invoicePrefix ?? ''),
+            headerMotto: typeof d.headerMotto === 'string' ? d.headerMotto : DEFAULT_INVOICE_MOTTO,
+            mobileNo: String(d.mobileNo || ''),
+            defaultDivision: String(d.defaultDivision || DEFAULT_DIVISION),
+            termsAndConditions:
+              typeof d.termsAndConditions === 'string'
+                ? d.termsAndConditions
+                : DEFAULT_TERMS_AND_CONDITIONS,
+            address: String(d.address || ''),
+            paymentInstructions: String(d.paymentInstructions || ''),
+            reminderBeforeDays: Number(d.reminderBeforeDays ?? 3),
+            reminderAfterDays: Number(d.reminderAfterDays ?? 7),
+            ownerId: String(d.ownerId || ''),
+            createdAt: tsToIso(d.createdAt),
+            updatedAt: tsToIso(d.updatedAt),
+          });
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, orgPath)
+    );
+
+    const membersPath = `${orgPath}/members`;
+    const unsubMembers = onSnapshot(
+      query(collection(db, 'organizations', activeOrgId, 'members'), where('orgId', '==', activeOrgId), limit(50)),
+      (snap) => {
+        setMembers(
+          snap.docs.map((docSnap) => {
+            const d = docSnap.data();
+            const role: UserRole = d.role === 'admin' ? 'admin' : 'staff';
+            return {
+              uid: String(d.uid || docSnap.id),
+              orgId: String(d.orgId || activeOrgId),
+              email: String(d.email || ''),
+              displayName: String(d.displayName || ''),
+              role,
+              permissions:
+                d.permissions && typeof d.permissions === 'object'
+                  ? normalizePermissions(d.permissions as Partial<UserPermissions>)
+                  : undefined,
+              inviteId: String(d.inviteId || ''),
+              joinedAt: tsToIso(d.joinedAt),
+            };
+          })
+        );
+        setMembersLoaded(true);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, membersPath)
+    );
+
+    const unsubSentInvites = onSnapshot(
+      query(collection(db, 'orgInvites'), where('invitedBy', '==', user.uid), limit(50)),
+      (snap) => {
+        setSentInvites(
+          snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                orgId: String(d.orgId || ''),
+                orgName: String(d.orgName || ''),
+                email: String(d.email || ''),
+                role: (d.role === 'admin' ? 'admin' : 'staff') as UserRole,
+                permissions:
+                  d.permissions && typeof d.permissions === 'object'
+                    ? normalizePermissions(d.permissions as Partial<UserPermissions>)
+                    : undefined,
+                status: (d.status || 'pending') as 'pending' | 'accepted' | 'revoked',
+                invitedBy: String(d.invitedBy || ''),
+                createdAt: tsToIso(d.createdAt),
+                updatedAt: tsToIso(d.updatedAt),
+              };
+            })
+            .filter((i) => i.orgId === activeOrgId)
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'orgInvites')
+    );
+
+    const unsubIncomingInvites = user.email
+      ? onSnapshot(
+          query(collection(db, 'orgInvites'), where('email', '==', user.email.toLowerCase()), limit(20)),
+          (snap) => {
+            setIncomingInvites(
+              snap.docs
+                .map((docSnap) => {
+                  const d = docSnap.data();
+                  return {
+                    id: docSnap.id,
+                    orgId: String(d.orgId || ''),
+                    orgName: String(d.orgName || ''),
+                    email: String(d.email || ''),
+                    role: (d.role === 'admin' ? 'admin' : 'staff') as UserRole,
+                    permissions:
+                      d.permissions && typeof d.permissions === 'object'
+                        ? normalizePermissions(d.permissions as Partial<UserPermissions>)
+                        : undefined,
+                    status: (d.status || 'pending') as 'pending' | 'accepted' | 'revoked',
+                    invitedBy: String(d.invitedBy || ''),
+                    createdAt: tsToIso(d.createdAt),
+                    updatedAt: tsToIso(d.updatedAt),
+                  };
+                })
+                .filter((i) => i.status === 'pending' && i.orgId !== activeOrgId)
+            );
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'orgInvites')
+        )
+      : () => {};
+
+    return () => {
+      unsubOrg();
+      unsubMembers();
+      unsubSentInvites();
+      unsubIncomingInvites();
+    };
+  }, [mode, activeOrgId, user]);
+
+  // Permission-gated Firestore subscriptions (only subscribe to collections the user is authorized to read)
+  useEffect(() => {
+    if (mode !== 'firebase' || !activeOrgId || !user || !membersLoaded) return;
+
+    const orgPath = `organizations/${activeOrgId}`;
+    const unsubs: Array<() => void> = [];
+
+    if (collectionReadAccess.canReadCustomers) {
+      const customersPath = `${orgPath}/customers`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'organizations', activeOrgId, 'customers'), where('orgId', '==', activeOrgId), limit(100)),
+          (snap) => {
+            const list = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                orgId: String(d.orgId || activeOrgId),
+                name: String(d.name || ''),
+                company: String(d.company || ''),
+                email: String(d.email || ''),
+                phone: String(d.phone || ''),
+                billingAddress: String(d.billingAddress || ''),
+                taxId: String(d.taxId || ''),
+                createdBy: String(d.createdBy || ''),
+                createdAt: tsToIso(d.createdAt),
+                updatedAt: tsToIso(d.updatedAt),
+              };
+            });
+            list.sort((a, b) => a.name.localeCompare(b.name));
+            setCustomers(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, customersPath)
+        )
+      );
+    } else {
+      setCustomers([]);
+    }
+
+    if (collectionReadAccess.canReadBills) {
+      const billsPath = `${orgPath}/bills`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'organizations', activeOrgId, 'bills'), where('orgId', '==', activeOrgId), limit(100)),
+          (snap) => {
+            const list = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                orgId: String(d.orgId || activeOrgId),
+                billNumber: String(d.billNumber || ''),
+                customerId: String(d.customerId || ''),
+                customerName: String(d.customerName || ''),
+                customerEmail: String(d.customerEmail || ''),
+                customerPhone: String(d.customerPhone || ''),
+                customerAddress: String(d.customerAddress || ''),
+                division: String(d.division || ''),
+                currency: (d.currency || 'INR') as CurrencyCode,
+                issueDate: String(d.issueDate || getTodayIsoDate()),
+                dueDate: String(d.dueDate || getTodayIsoDate()),
+                paymentTerms: String(d.paymentTerms || 'Net 15'),
+                items: Array.isArray(d.items) ? (d.items as BillLineItem[]) : [],
+                subtotal: Number(d.subtotal ?? 0),
+                discountType: (d.discountType === 'percent' ? 'percent' : 'fixed') as DiscountType,
+                discountValue: Number(d.discountValue ?? 0),
+                discountAmount: Number(d.discountAmount ?? 0),
+                taxRate: Number(d.taxRate ?? 0),
+                taxAmount: Number(d.taxAmount ?? 0),
+                previousPendingAmount: Number(d.previousPendingAmount ?? 0),
+                previousPendingBillIds: Array.isArray(d.previousPendingBillIds)
+                  ? (d.previousPendingBillIds as string[])
+                  : [],
+                previousPendingBillNumbers: String(d.previousPendingBillNumbers || ''),
+                totalAmount: Number(d.totalAmount ?? 0),
+                amountPaid: Number(d.amountPaid ?? 0),
+                balanceDue: Number(d.balanceDue ?? 0),
+                status: (d.status || 'issued') as BillStatus,
+                paymentReceivedBy: String(d.paymentReceivedBy || ''),
+                paymentMethod: normalizePaymentMethod(d.paymentMethod),
+                payments: Array.isArray(d.payments) ? (d.payments as BillPaymentRecord[]) : [],
+                notes: String(d.notes || ''),
+                reminderCount: Number(d.reminderCount ?? 0),
+                lastReminderAt: String(d.lastReminderAt || ''),
+                nextReminderDate: String(d.nextReminderDate || ''),
+                createdBy: String(d.createdBy || ''),
+                createdAt: tsToIso(d.createdAt),
+                updatedAt: tsToIso(d.updatedAt),
+              };
+            });
+            list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+            setBills(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, billsPath)
+        )
+      );
+    } else {
+      setBills([]);
+    }
+
+    if (collectionReadAccess.canReadReminders) {
+      const remindersPath = `${orgPath}/reminders`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'organizations', activeOrgId, 'reminders'), where('orgId', '==', activeOrgId), limit(100)),
+          (snap) => {
+            const list = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                orgId: String(d.orgId || activeOrgId),
+                billId: String(d.billId || ''),
+                billNumber: String(d.billNumber || ''),
+                customerId: String(d.customerId || ''),
+                customerName: String(d.customerName || ''),
+                customerEmail: String(d.customerEmail || ''),
+                channel: (d.channel || 'email') as ReminderChannel,
+                tone: (d.tone || 'friendly') as ReminderTone,
+                subject: String(d.subject || ''),
+                message: String(d.message || ''),
+                status: (d.status || 'sent') as ReminderStatus,
+                scheduledFor: String(d.scheduledFor || ''),
+                sentAt: String(d.sentAt || ''),
+                createdBy: String(d.createdBy || ''),
+                createdAt: tsToIso(d.createdAt),
+                updatedAt: tsToIso(d.updatedAt),
+              };
+            });
+            list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+            setReminders(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, remindersPath)
+        )
+      );
+    } else {
+      setReminders([]);
+    }
+
+    if (collectionReadAccess.canReadComplaints) {
+      const complaintsPath = `${orgPath}/complaints`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'organizations', activeOrgId, 'complaints'), where('orgId', '==', activeOrgId), limit(100)),
+          (snap) => {
+            const list = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                orgId: String(d.orgId || activeOrgId),
+                complaintNumber: String(d.complaintNumber || ''),
+                customerId: String(d.customerId || ''),
+                customerName: String(d.customerName || ''),
+                customerPhone: String(d.customerPhone || ''),
+                customerAddress: String(d.customerAddress || ''),
+                division: String(d.division || ''),
+                issueDescription: String(d.issueDescription || ''),
+                reportedDate: String(d.reportedDate || getTodayIsoDate()),
+                status: (d.status || 'open') as ComplaintStatus,
+                assignedTo: String(d.assignedTo || ''),
+                workDone: String(d.workDone || ''),
+                partsUsed: Array.isArray(d.partsUsed) ? (d.partsUsed as ComplaintPartUsed[]) : [],
+                amountReceived: Number(d.amountReceived ?? 0),
+                currency: (d.currency || 'INR') as CurrencyCode,
+                closedDate: String(d.closedDate || ''),
+                closedBy: String(d.closedBy || ''),
+                createdBy: String(d.createdBy || ''),
+                createdAt: tsToIso(d.createdAt),
+                updatedAt: tsToIso(d.updatedAt),
+              };
+            });
+            list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+            setComplaints(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, complaintsPath)
+        )
+      );
+    } else {
+      setComplaints([]);
+    }
+
+    if (collectionReadAccess.canReadInventory) {
+      const inventoryPath = `${orgPath}/inventory`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'organizations', activeOrgId, 'inventory'), where('orgId', '==', activeOrgId), limit(200)),
+          (snap) => {
+            const list = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                orgId: String(d.orgId || activeOrgId),
+                name: String(d.name || ''),
+                sku: String(d.sku || ''),
+                category: String(d.category || ''),
+                unit: String(d.unit || 'pcs'),
+                unitPrice: Number(d.unitPrice ?? 0),
+                quantity: Number(d.quantity ?? 0),
+                lowStockThreshold: Number(d.lowStockThreshold ?? 0),
+                currency: (d.currency || 'INR') as CurrencyCode,
+                notes: String(d.notes || ''),
+                createdBy: String(d.createdBy || ''),
+                createdAt: tsToIso(d.createdAt),
+                updatedAt: tsToIso(d.updatedAt),
+              };
+            });
+            list.sort((a, b) => a.name.localeCompare(b.name));
+            setInventory(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, inventoryPath)
+        )
+      );
+    } else {
+      setInventory([]);
+    }
+
+    return () => {
+      for (const unsub of unsubs) {
+        unsub();
+      }
+    };
+  }, [
+    mode,
+    activeOrgId,
+    user,
+    membersLoaded,
+    collectionReadAccess.canReadCustomers,
+    collectionReadAccess.canReadBills,
+    collectionReadAccess.canReadReminders,
+    collectionReadAccess.canReadComplaints,
+    collectionReadAccess.canReadInventory,
+  ]);
+
+  const signInWithEmail = useCallback(async (rawEmail: string, password: string) => {
+    const remainingMs = getLoginLockoutRemainingMs();
+    if (remainingMs > 0) {
+      const waitSeconds = Math.ceil(remainingMs / 1000);
+      setAuthError(`Too many failed sign-in attempts. Please wait ${waitSeconds}s before trying again.`);
+      return;
+    }
+
+    const email = sanitizeText(rawEmail, SCHEMA_LIMITS.emailMax).toLowerCase();
+    if (!email || !password) {
+      setAuthError('Enter both your email address and password to sign in.');
+      return;
+    }
+
+    setAuthError(null);
+    setIsBusy(true);
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+      clearLoginRateLimit();
+    } catch (err) {
+      const nextRate = recordFailedLoginAttempt();
+      const lockoutMs = getLoginLockoutRemainingMs();
+      if (lockoutMs > 0) {
+        const waitSeconds = Math.ceil(lockoutMs / 1000);
+        setAuthError(
+          `Too many failed sign-in attempts (${nextRate.failedAttempts}). Sign-in paused for ${waitSeconds} seconds.`
+        );
+      } else {
+        setAuthError(mapAuthErrorToGenericMessage(err));
+      }
+      setIsBusy(false);
+    }
+  }, []);
+
+  const signInWithGoogle = useCallback(async () => {
+    const remainingMs = getLoginLockoutRemainingMs();
+    if (remainingMs > 0) {
+      const waitSeconds = Math.ceil(remainingMs / 1000);
+      setAuthError(`Too many failed sign-in attempts. Please wait ${waitSeconds}s before trying again.`);
+      return;
+    }
+    setAuthError(null);
+    setIsBusy(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      clearLoginRateLimit();
+    } catch (err) {
+      setAuthError(mapAuthErrorToGenericMessage(err));
+      setIsBusy(false);
+    }
+  }, []);
+
+  const signOut = useCallback(async () => {
+    try {
+      if (mode === 'firebase') {
+        await fbSignOut(auth);
+      }
+    } finally {
+      clearAllCachedErpState();
+      setAuthError(null);
+      setMode('signed_out');
+    }
+  }, [clearAllCachedErpState, mode]);
+
+  const createCustomer = useCallback(
+    async (payload: CreateCustomerPayload): Promise<Customer> => {
+      if (!activeOrgId || !user) throw new Error('Workspace not ready.');
+      const customerId = makeSafeId('cust');
+      const clean = {
+        orgId: activeOrgId,
+        name: sanitizeText(payload.name, SCHEMA_LIMITS.customerNameMax),
+        company: sanitizeText(payload.company, SCHEMA_LIMITS.companyMax),
+        email: sanitizeText(payload.email, SCHEMA_LIMITS.emailMax),
+        phone: sanitizeText(payload.phone, SCHEMA_LIMITS.phoneMax),
+        billingAddress: sanitizeText(payload.billingAddress, SCHEMA_LIMITS.addressMax),
+        taxId: sanitizeText(payload.taxId, SCHEMA_LIMITS.taxIdMax),
+        createdBy: user.uid,
+      };
+
+      const nowIso = new Date().toISOString();
+      const customerObj: Customer = { id: customerId, ...clean, createdAt: nowIso, updatedAt: nowIso };
+
+      const path = `organizations/${activeOrgId}/customers/${customerId}`;
+      try {
+        await setDoc(doc(db, 'organizations', activeOrgId, 'customers', customerId), {
+          ...clean,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Customer "${clean.name}" saved to shared database.`);
+        return customerObj;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [activeOrgId, user, showToast]
+  );
+
+  const updateCustomer = useCallback(
+    async (customerId: string, payload: CreateCustomerPayload): Promise<void> => {
+      if (!activeOrgId) throw new Error('Workspace not ready.');
+      const patch = {
+        name: sanitizeText(payload.name, SCHEMA_LIMITS.customerNameMax),
+        company: sanitizeText(payload.company, SCHEMA_LIMITS.companyMax),
+        email: sanitizeText(payload.email, SCHEMA_LIMITS.emailMax),
+        phone: sanitizeText(payload.phone, SCHEMA_LIMITS.phoneMax),
+        billingAddress: sanitizeText(payload.billingAddress, SCHEMA_LIMITS.addressMax),
+        taxId: sanitizeText(payload.taxId, SCHEMA_LIMITS.taxIdMax),
+      };
+
+      const path = `organizations/${activeOrgId}/customers/${customerId}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId, 'customers', customerId), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Updated customer "${patch.name}".`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, showToast]
+  );
+
+  const createBill = useCallback(
+    async (payload: CreateBillPayload): Promise<Bill> => {
+      if (!activeOrgId || !user || !organization) throw new Error('Workspace not ready.');
+      const billId = makeSafeId('bill');
+      const cleanPrevPendingAmount = roundCurrency(
+        Math.min(1_000_000_000, Math.max(0, Number(payload.previousPendingAmount) || 0))
+      );
+      const cleanPrevPendingBillIds =
+        cleanPrevPendingAmount > 0 && Array.isArray(payload.previousPendingBillIds)
+          ? payload.previousPendingBillIds
+              .filter((id) => typeof id === 'string' && SCHEMA_LIMITS.idPattern.test(id))
+              .map((id) => id.slice(0, 128))
+              .slice(0, SCHEMA_LIMITS.maxCarriedBillIds)
+          : [];
+      const cleanPrevPendingBillNumbers =
+        cleanPrevPendingAmount > 0
+          ? sanitizeText(payload.previousPendingBillNumbers, SCHEMA_LIMITS.previousPendingBillNumbersMax)
+          : '';
+
+      const calc = calculateBillTotals(
+        payload.items,
+        payload.discountType,
+        payload.discountValue,
+        payload.taxRate,
+        0,
+        cleanPrevPendingAmount
+      );
+
+      const nextReminderDate =
+        payload.status === 'issued'
+          ? addDaysToIsoDate(payload.dueDate, -Math.max(0, organization.reminderBeforeDays))
+          : '';
+
+      const sanitizedItems = attachInventoryIdsToBillItems(
+        calc.items.map((item) => ({
+          ...item,
+          sku: sanitizeText(item.sku, 40),
+          description: sanitizeText(item.description, 200),
+        })),
+        inventory
+      );
+
+      const cleanDoc = {
+        orgId: activeOrgId,
+        billNumber: sanitizeText(payload.billNumber, SCHEMA_LIMITS.billNumberMax),
+        customerId: payload.customerId,
+        customerName: sanitizeText(payload.customerName, SCHEMA_LIMITS.customerNameMax),
+        customerEmail: sanitizeText(payload.customerEmail, SCHEMA_LIMITS.emailMax),
+        customerPhone: sanitizeText(payload.customerPhone, SCHEMA_LIMITS.phoneMax),
+        customerAddress: sanitizeText(payload.customerAddress, SCHEMA_LIMITS.addressMax),
+        division: sanitizeText(payload.division, SCHEMA_LIMITS.divisionMax),
+        currency: payload.currency,
+        issueDate: payload.issueDate,
+        dueDate: payload.dueDate,
+        paymentTerms: sanitizeText(payload.paymentTerms, SCHEMA_LIMITS.paymentTermsMax),
+        items: sanitizedItems,
+        subtotal: calc.subtotal,
+        discountType: payload.discountType,
+        discountValue: Number(payload.discountValue) || 0,
+        discountAmount: calc.discountAmount,
+        taxRate: Number(payload.taxRate) || 0,
+        taxAmount: calc.taxAmount,
+        previousPendingAmount: calc.previousPendingAmount,
+        previousPendingBillIds: cleanPrevPendingBillIds,
+        previousPendingBillNumbers: cleanPrevPendingBillNumbers,
+        totalAmount: calc.totalAmount,
+        amountPaid: 0,
+        balanceDue: calc.balanceDue,
+        status: payload.status as BillStatus,
+        paymentReceivedBy: sanitizeText(payload.paymentReceivedBy, SCHEMA_LIMITS.paymentReceivedByMax),
+        paymentMethod: normalizePaymentMethod(payload.paymentMethod),
+        payments: [] as BillPaymentRecord[],
+        notes: sanitizeMultilineText(payload.notes, SCHEMA_LIMITS.notesMax),
+        reminderCount: 0,
+        lastReminderAt: '',
+        nextReminderDate,
+        createdBy: user.uid,
+      };
+
+      const nowIso = new Date().toISOString();
+      const billObj: Bill = { id: billId, ...cleanDoc, createdAt: nowIso, updatedAt: nowIso };
+      const invDeltas = computeBillInventoryDeltas(null, billObj, inventory);
+      const { changedItems } = applyInventoryDeltas(inventory, invDeltas, nowIso);
+      const invSuffix =
+        changedItems.length > 0
+          ? ` Inventory auto-updated (${changedItems.length} item${changedItems.length === 1 ? '' : 's'}).`
+          : '';
+
+      const path = `organizations/${activeOrgId}/bills/${billId}`;
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'organizations', activeOrgId, 'bills', billId), {
+          ...cleanDoc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        for (const change of changedItems) {
+          batch.update(doc(db, 'organizations', activeOrgId, 'inventory', change.item.id), {
+            quantity: change.nextQuantity,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        showToast(
+          payload.status === 'issued'
+            ? `Bill ${cleanDoc.billNumber} issued to shared ledger.${invSuffix}`
+            : `Draft ${cleanDoc.billNumber} saved.`
+        );
+        return billObj;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [activeOrgId, user, organization, inventory, showToast]
+  );
+
+  const updateBill = useCallback(
+    async (existingBill: Bill, payload: CreateBillPayload): Promise<Bill> => {
+      if (!activeOrgId || !organization) throw new Error('Workspace not ready.');
+      const cleanPrevPendingAmount =
+        payload.previousPendingAmount !== undefined
+          ? roundCurrency(Math.min(1_000_000_000, Math.max(0, Number(payload.previousPendingAmount) || 0)))
+          : roundCurrency(Math.max(0, Number(existingBill.previousPendingAmount) || 0));
+      const cleanPrevPendingBillIds =
+        cleanPrevPendingAmount > 0
+          ? (payload.previousPendingBillIds !== undefined
+              ? payload.previousPendingBillIds
+              : existingBill.previousPendingBillIds || []
+            )
+              .filter((id) => typeof id === 'string' && SCHEMA_LIMITS.idPattern.test(id) && id !== existingBill.id)
+              .map((id) => id.slice(0, 128))
+              .slice(0, SCHEMA_LIMITS.maxCarriedBillIds)
+          : [];
+      const cleanPrevPendingBillNumbers =
+        cleanPrevPendingAmount > 0
+          ? sanitizeText(
+              payload.previousPendingBillNumbers !== undefined
+                ? payload.previousPendingBillNumbers
+                : existingBill.previousPendingBillNumbers,
+              SCHEMA_LIMITS.previousPendingBillNumbersMax
+            )
+          : '';
+
+      const calc = calculateBillTotals(
+        payload.items,
+        payload.discountType,
+        payload.discountValue,
+        payload.taxRate,
+        existingBill.amountPaid,
+        cleanPrevPendingAmount
+      );
+
+      let nextStatus: BillStatus = payload.status;
+      if (existingBill.status === 'void') {
+        nextStatus = 'void';
+      } else if (payload.status === 'draft' && calc.amountPaid === 0) {
+        nextStatus = 'draft';
+      } else if (calc.balanceDue <= 0 && calc.totalAmount > 0 && calc.amountPaid >= calc.totalAmount) {
+        nextStatus = 'paid';
+      } else if (calc.amountPaid > 0) {
+        nextStatus = 'partially_paid';
+      } else {
+        nextStatus = 'issued';
+      }
+
+      const nextReminderDate =
+        nextStatus === 'issued' || nextStatus === 'partially_paid'
+          ? existingBill.nextReminderDate ||
+            addDaysToIsoDate(payload.dueDate, -Math.max(0, organization.reminderBeforeDays))
+          : '';
+
+      const sanitizedItems = attachInventoryIdsToBillItems(
+        calc.items.map((item) => ({
+          ...item,
+          sku: sanitizeText(item.sku, 40),
+          description: sanitizeText(item.description, 200),
+        })),
+        inventory
+      );
+
+      const patch = {
+        billNumber: sanitizeText(payload.billNumber, SCHEMA_LIMITS.billNumberMax),
+        customerId: payload.customerId,
+        customerName: sanitizeText(payload.customerName, SCHEMA_LIMITS.customerNameMax),
+        customerEmail: sanitizeText(payload.customerEmail, SCHEMA_LIMITS.emailMax),
+        customerPhone: sanitizeText(payload.customerPhone, SCHEMA_LIMITS.phoneMax),
+        customerAddress: sanitizeText(payload.customerAddress, SCHEMA_LIMITS.addressMax),
+        division: sanitizeText(payload.division, SCHEMA_LIMITS.divisionMax),
+        currency: payload.currency,
+        issueDate: payload.issueDate,
+        dueDate: payload.dueDate,
+        paymentTerms: sanitizeText(payload.paymentTerms, SCHEMA_LIMITS.paymentTermsMax),
+        items: sanitizedItems,
+        subtotal: calc.subtotal,
+        discountType: payload.discountType,
+        discountValue: Number(payload.discountValue) || 0,
+        discountAmount: calc.discountAmount,
+        taxRate: Number(payload.taxRate) || 0,
+        taxAmount: calc.taxAmount,
+        previousPendingAmount: calc.previousPendingAmount,
+        previousPendingBillIds: cleanPrevPendingBillIds,
+        previousPendingBillNumbers: cleanPrevPendingBillNumbers,
+        totalAmount: calc.totalAmount,
+        amountPaid: calc.amountPaid,
+        balanceDue: calc.balanceDue,
+        status: nextStatus,
+        paymentReceivedBy:
+          payload.paymentReceivedBy !== undefined
+            ? sanitizeText(payload.paymentReceivedBy, SCHEMA_LIMITS.paymentReceivedByMax)
+            : sanitizeText(existingBill.paymentReceivedBy, SCHEMA_LIMITS.paymentReceivedByMax),
+        paymentMethod:
+          payload.paymentMethod !== undefined
+            ? normalizePaymentMethod(payload.paymentMethod)
+            : normalizePaymentMethod(existingBill.paymentMethod),
+        notes: sanitizeMultilineText(payload.notes, SCHEMA_LIMITS.notesMax),
+        nextReminderDate,
+      };
+
+      const nowIso = new Date().toISOString();
+      const updatedObj: Bill = {
+        ...existingBill,
+        ...patch,
+        updatedAt: nowIso,
+      };
+
+      const invDeltas = computeBillInventoryDeltas(existingBill, updatedObj, inventory);
+      const { changedItems } = applyInventoryDeltas(inventory, invDeltas, nowIso);
+      const invSuffix = changedItems.length > 0 ? ' Inventory synced.' : '';
+
+      const path = `organizations/${activeOrgId}/bills/${existingBill.id}`;
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'organizations', activeOrgId, 'bills', existingBill.id), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+        for (const change of changedItems) {
+          batch.update(doc(db, 'organizations', activeOrgId, 'inventory', change.item.id), {
+            quantity: change.nextQuantity,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        showToast(`Bill ${patch.billNumber} updated in shared ledger.${invSuffix}`);
+        return updatedObj;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, organization, inventory, showToast]
+  );
+
+  const issueDraftBill = useCallback(
+    async (bill: Bill): Promise<void> => {
+      if (!activeOrgId || !organization) return;
+      const nowIso = new Date().toISOString();
+      const nextRem = addDaysToIsoDate(bill.dueDate, -Math.max(0, organization.reminderBeforeDays));
+      const issuedBill: Bill = { ...bill, status: 'issued', nextReminderDate: nextRem, updatedAt: nowIso };
+      const invDeltas = computeBillInventoryDeltas(bill, issuedBill, inventory);
+      const { changedItems } = applyInventoryDeltas(inventory, invDeltas, nowIso);
+      const invSuffix = changedItems.length > 0 ? ' Inventory stock deducted.' : '';
+
+      const path = `organizations/${activeOrgId}/bills/${bill.id}`;
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'organizations', activeOrgId, 'bills', bill.id), {
+          status: 'issued',
+          nextReminderDate: nextRem,
+          updatedAt: serverTimestamp(),
+        });
+        for (const change of changedItems) {
+          batch.update(doc(db, 'organizations', activeOrgId, 'inventory', change.item.id), {
+            quantity: change.nextQuantity,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        showToast(`Bill ${bill.billNumber} is now issued.${invSuffix}`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, organization, inventory, showToast]
+  );
+
+  const recordPayment = useCallback(
+    async (bill: Bill, amount: number, details?: RecordPaymentDetails): Promise<void> => {
+      if (!activeOrgId) return;
+      const applied = applyPaymentToBill(bill, amount);
+      if (!applied.valid) {
+        throw new Error(applied.error || 'Invalid payment amount.');
+      }
+
+      const nextReceivedBy =
+        details && details.paymentReceivedBy !== undefined
+          ? sanitizeText(details.paymentReceivedBy, SCHEMA_LIMITS.paymentReceivedByMax)
+          : sanitizeText(bill.paymentReceivedBy, SCHEMA_LIMITS.paymentReceivedByMax);
+      const nextPaymentMethod =
+        details && details.paymentMethod !== undefined
+          ? normalizePaymentMethod(details.paymentMethod)
+          : normalizePaymentMethod(bill.paymentMethod);
+      const nextPaymentDate =
+        details?.paymentDate && SCHEMA_LIMITS.datePattern.test(details.paymentDate)
+          ? details.paymentDate
+          : getTodayIsoDate();
+
+      const nextPayments = buildNextBillPayments(bill, {
+        id: makeSafeId('pay'),
+        amount: roundCurrency(amount),
+        date: nextPaymentDate,
+        receivedBy: nextReceivedBy,
+        paymentMethod: nextPaymentMethod,
+      });
+
+      const path = `organizations/${activeOrgId}/bills/${bill.id}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId, 'bills', bill.id), {
+          amountPaid: applied.amountPaid,
+          balanceDue: applied.balanceDue,
+          status: applied.status,
+          paymentReceivedBy: nextReceivedBy,
+          paymentMethod: nextPaymentMethod,
+          payments: nextPayments,
+          nextReminderDate: applied.nextReminderDate,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(
+          applied.status === 'paid'
+            ? `${bill.billNumber} marked Paid in full.`
+            : `Payment recorded on ${bill.billNumber}.`
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, showToast]
+  );
+
+  const updateBillPaymentDetails = useCallback(
+    async (bill: Bill, details: RecordPaymentDetails): Promise<void> => {
+      if (!activeOrgId) return;
+      const nextReceivedBy = sanitizeText(details.paymentReceivedBy, SCHEMA_LIMITS.paymentReceivedByMax);
+      const nextPaymentMethod = normalizePaymentMethod(details.paymentMethod);
+
+      const existingPayments = getEffectiveBillPayments(bill);
+      const nextPayments =
+        existingPayments.length > 0
+          ? existingPayments.map((p, idx) =>
+              idx === existingPayments.length - 1
+                ? { ...p, receivedBy: nextReceivedBy, paymentMethod: nextPaymentMethod }
+                : p
+            )
+          : existingPayments;
+
+      const path = `organizations/${activeOrgId}/bills/${bill.id}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId, 'bills', bill.id), {
+          paymentReceivedBy: nextReceivedBy,
+          paymentMethod: nextPaymentMethod,
+          payments: nextPayments,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Payment info updated for bill ${bill.billNumber}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, showToast]
+  );
+
+  const voidBill = useCallback(
+    async (bill: Bill): Promise<void> => {
+      if (!activeOrgId) return;
+      const nowIso = new Date().toISOString();
+      const voidedBill: Bill = { ...bill, status: 'void', nextReminderDate: '', updatedAt: nowIso };
+      const invDeltas = computeBillInventoryDeltas(bill, voidedBill, inventory);
+      const { changedItems } = applyInventoryDeltas(inventory, invDeltas, nowIso);
+      const invSuffix = changedItems.length > 0 ? ' Stock restored to inventory.' : '';
+
+      const path = `organizations/${activeOrgId}/bills/${bill.id}`;
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'organizations', activeOrgId, 'bills', bill.id), {
+          status: 'void',
+          nextReminderDate: '',
+          updatedAt: serverTimestamp(),
+        });
+        for (const change of changedItems) {
+          batch.update(doc(db, 'organizations', activeOrgId, 'inventory', change.item.id), {
+            quantity: change.nextQuantity,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        showToast(`${bill.billNumber} has been voided.${invSuffix}`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, inventory, showToast]
+  );
+
+  const deleteBill = useCallback(
+    async (billId: string): Promise<void> => {
+      if (!activeOrgId) return;
+      const nowIso = new Date().toISOString();
+      const targetBill = bills.find((b) => b.id === billId) || null;
+      const invDeltas = computeBillInventoryDeltas(targetBill, null, inventory);
+      const { changedItems } = applyInventoryDeltas(inventory, invDeltas, nowIso);
+      const invSuffix = changedItems.length > 0 ? ' Stock restored to inventory.' : '';
+
+      const path = `organizations/${activeOrgId}/bills/${billId}`;
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'organizations', activeOrgId, 'bills', billId));
+        for (const change of changedItems) {
+          batch.update(doc(db, 'organizations', activeOrgId, 'inventory', change.item.id), {
+            quantity: change.nextQuantity,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        showToast(`Bill deleted.${invSuffix}`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [activeOrgId, bills, inventory, showToast]
+  );
+
+  const sendAndLogReminder = useCallback(
+    async (payload: SendReminderPayload): Promise<PaymentReminder> => {
+      if (!activeOrgId || !user) throw new Error('Workspace not ready.');
+      const reminderId = makeSafeId('rem');
+      const nowIso = new Date().toISOString();
+      const today = getTodayIsoDate();
+
+      const cleanDoc = {
+        orgId: activeOrgId,
+        billId: payload.bill.id,
+        billNumber: sanitizeText(payload.bill.billNumber, SCHEMA_LIMITS.billNumberMax),
+        customerId: payload.bill.customerId,
+        customerName: sanitizeText(payload.bill.customerName, SCHEMA_LIMITS.customerNameMax),
+        customerEmail: sanitizeText(payload.bill.customerEmail, SCHEMA_LIMITS.emailMax),
+        channel: payload.channel,
+        tone: payload.tone,
+        subject: sanitizeText(payload.subject, SCHEMA_LIMITS.reminderSubjectMax),
+        message: sanitizeMultilineText(payload.message, SCHEMA_LIMITS.reminderMessageMax),
+        status: payload.status as ReminderStatus,
+        scheduledFor: payload.nextReminderDate || today,
+        sentAt: payload.status === 'sent' ? nowIso : '',
+        createdBy: user.uid,
+      };
+
+      const reminderObj: PaymentReminder = {
+        id: reminderId,
+        ...cleanDoc,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const nextCount = payload.status === 'sent' ? payload.bill.reminderCount + 1 : payload.bill.reminderCount;
+      const lastRemAt = payload.status === 'sent' ? nowIso : payload.bill.lastReminderAt;
+
+      const path = `organizations/${activeOrgId}/reminders/${reminderId}`;
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'organizations', activeOrgId, 'reminders', reminderId), {
+          ...cleanDoc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'organizations', activeOrgId, 'bills', payload.bill.id), {
+          reminderCount: nextCount,
+          lastReminderAt: lastRemAt,
+          nextReminderDate: payload.nextReminderDate,
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        showToast(
+          payload.status === 'sent'
+            ? `Reminder logged for ${payload.bill.billNumber}.`
+            : `Follow-up scheduled for ${payload.bill.billNumber}.`
+        );
+        return reminderObj;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      }
+    },
+    [activeOrgId, user, showToast]
+  );
+
+  const markReminderStatus = useCallback(
+    async (reminder: PaymentReminder, nextStatus: ReminderStatus): Promise<void> => {
+      if (!activeOrgId) return;
+      const nowIso = new Date().toISOString();
+      const sentAt = nextStatus === 'sent' && !reminder.sentAt ? nowIso : reminder.sentAt;
+
+      const path = `organizations/${activeOrgId}/reminders/${reminder.id}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId, 'reminders', reminder.id), {
+          status: nextStatus,
+          sentAt,
+          scheduledFor: reminder.scheduledFor,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Reminder marked ${nextStatus}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, showToast]
+  );
+
+  const snoozeBillReminder = useCallback(
+    async (bill: Bill, nextReminderDate: string): Promise<void> => {
+      if (!activeOrgId) return;
+
+      const path = `organizations/${activeOrgId}/bills/${bill.id}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId, 'bills', bill.id), {
+          reminderCount: bill.reminderCount,
+          lastReminderAt: bill.lastReminderAt,
+          nextReminderDate,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Next reminder for ${bill.billNumber} scheduled for ${nextReminderDate}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, showToast]
+  );
+
+  const createComplaint = useCallback(
+    async (payload: CreateComplaintPayload): Promise<Complaint> => {
+      if (!activeOrgId || !user || !organization) throw new Error('Workspace not ready.');
+      const validationError = validateComplaintInput(payload);
+      if (validationError) throw new Error(validationError);
+
+      const complaintId = makeSafeId('cmp');
+      const cleanCustomerId =
+        payload.customerId && SCHEMA_LIMITS.idPattern.test(payload.customerId)
+          ? payload.customerId.slice(0, 128)
+          : '';
+      const cleanDoc = {
+        orgId: activeOrgId,
+        complaintNumber: sanitizeText(payload.complaintNumber, SCHEMA_LIMITS.complaintNumberMax),
+        customerId: cleanCustomerId,
+        customerName: sanitizeText(payload.customerName, SCHEMA_LIMITS.customerNameMax),
+        customerPhone: sanitizeText(payload.customerPhone, SCHEMA_LIMITS.phoneMax),
+        customerAddress: sanitizeText(payload.customerAddress, SCHEMA_LIMITS.addressMax),
+        division: sanitizeText(payload.division, SCHEMA_LIMITS.divisionMax),
+        issueDescription: sanitizeMultilineText(payload.issueDescription, SCHEMA_LIMITS.issueDescriptionMax),
+        reportedDate: payload.reportedDate,
+        status: payload.status as ComplaintStatus,
+        assignedTo: sanitizeText(payload.assignedTo, SCHEMA_LIMITS.assignedToMax),
+        workDone: '',
+        partsUsed: [] as ComplaintPartUsed[],
+        amountReceived: 0,
+        currency: organization.currency,
+        closedDate: '',
+        closedBy: '',
+        createdBy: user.uid,
+      };
+
+      const nowIso = new Date().toISOString();
+      const complaintObj: Complaint = {
+        id: complaintId,
+        ...cleanDoc,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const path = `organizations/${activeOrgId}/complaints/${complaintId}`;
+      try {
+        await setDoc(doc(db, 'organizations', activeOrgId, 'complaints', complaintId), {
+          ...cleanDoc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Complaint ${cleanDoc.complaintNumber} saved to shared database.`);
+        return complaintObj;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [activeOrgId, user, organization, showToast]
+  );
+
+  const updateComplaint = useCallback(
+    async (existingComplaint: Complaint, payload: CreateComplaintPayload): Promise<Complaint> => {
+      if (!activeOrgId) throw new Error('Workspace not ready.');
+      const validationError = validateComplaintInput(payload);
+      if (validationError) throw new Error(validationError);
+
+      const cleanCustomerId =
+        payload.customerId && SCHEMA_LIMITS.idPattern.test(payload.customerId)
+          ? payload.customerId.slice(0, 128)
+          : '';
+      const patch = {
+        complaintNumber: sanitizeText(payload.complaintNumber, SCHEMA_LIMITS.complaintNumberMax),
+        customerId: cleanCustomerId,
+        customerName: sanitizeText(payload.customerName, SCHEMA_LIMITS.customerNameMax),
+        customerPhone: sanitizeText(payload.customerPhone, SCHEMA_LIMITS.phoneMax),
+        customerAddress: sanitizeText(payload.customerAddress, SCHEMA_LIMITS.addressMax),
+        division: sanitizeText(payload.division, SCHEMA_LIMITS.divisionMax),
+        issueDescription: sanitizeMultilineText(payload.issueDescription, SCHEMA_LIMITS.issueDescriptionMax),
+        reportedDate: payload.reportedDate,
+        status: (existingComplaint.status === 'closed' ? 'closed' : payload.status) as ComplaintStatus,
+        assignedTo: sanitizeText(payload.assignedTo, SCHEMA_LIMITS.assignedToMax),
+      };
+
+      const nowIso = new Date().toISOString();
+      const updatedObj: Complaint = {
+        ...existingComplaint,
+        ...patch,
+        updatedAt: nowIso,
+      };
+
+      const path = `organizations/${activeOrgId}/complaints/${existingComplaint.id}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId, 'complaints', existingComplaint.id), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Complaint ${patch.complaintNumber} updated.`);
+        return updatedObj;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, showToast]
+  );
+
+  const closeComplaint = useCallback(
+    async (complaint: Complaint, payload: CloseComplaintPayload): Promise<void> => {
+      if (!activeOrgId || !user) throw new Error('Workspace not ready.');
+      const validationError = validateCloseComplaintInput(payload);
+      if (validationError) throw new Error(validationError);
+
+      const normalizedParts = normalizeComplaintParts(payload.partsUsed || [], inventory);
+      const patch = {
+        status: 'closed' as ComplaintStatus,
+        workDone: sanitizeMultilineText(payload.workDone, SCHEMA_LIMITS.workDoneMax),
+        partsUsed: normalizedParts,
+        amountReceived: roundCurrency(Math.max(0, Number(payload.amountReceived) || 0)),
+        closedDate: payload.closedDate,
+        closedBy: user.uid,
+        assignedTo: sanitizeText(payload.assignedTo, SCHEMA_LIMITS.assignedToMax),
+      };
+
+      const nowIso = new Date().toISOString();
+      const nextComplaint: Complaint = { ...complaint, ...patch, updatedAt: nowIso };
+      const invDeltas = computeComplaintInventoryDeltas(complaint, nextComplaint);
+      const { changedItems } = applyInventoryDeltas(inventory, invDeltas, nowIso);
+      const invSuffix =
+        changedItems.length > 0
+          ? ` Inventory updated (${changedItems.length} part${changedItems.length === 1 ? '' : 's'}).`
+          : '';
+
+      const path = `organizations/${activeOrgId}/complaints/${complaint.id}`;
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'organizations', activeOrgId, 'complaints', complaint.id), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+        for (const change of changedItems) {
+          batch.update(doc(db, 'organizations', activeOrgId, 'inventory', change.item.id), {
+            quantity: change.nextQuantity,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        showToast(`Complaint ${complaint.complaintNumber} closed and saved.${invSuffix}`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, user, inventory, showToast]
+  );
+
+  const reopenComplaint = useCallback(
+    async (complaint: Complaint): Promise<void> => {
+      if (!activeOrgId) return;
+      const nowIso = new Date().toISOString();
+      const patch = {
+        status: 'in_progress' as ComplaintStatus,
+        workDone: '',
+        partsUsed: [] as ComplaintPartUsed[],
+        amountReceived: 0,
+        closedDate: '',
+        closedBy: '',
+      };
+      const reopened: Complaint = { ...complaint, ...patch, updatedAt: nowIso };
+      const invDeltas = computeComplaintInventoryDeltas(complaint, reopened);
+      const { changedItems } = applyInventoryDeltas(inventory, invDeltas, nowIso);
+      const invSuffix = changedItems.length > 0 ? ' Replaced parts restored to inventory.' : '';
+
+      const path = `organizations/${activeOrgId}/complaints/${complaint.id}`;
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'organizations', activeOrgId, 'complaints', complaint.id), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+        for (const change of changedItems) {
+          batch.update(doc(db, 'organizations', activeOrgId, 'inventory', change.item.id), {
+            quantity: change.nextQuantity,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        showToast(`Complaint ${complaint.complaintNumber} reopened.${invSuffix}`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, inventory, showToast]
+  );
+
+  const deleteComplaint = useCallback(
+    async (complaintId: string): Promise<void> => {
+      if (!activeOrgId) return;
+      const nowIso = new Date().toISOString();
+      const target = complaints.find((c) => c.id === complaintId) || null;
+      const invDeltas = computeComplaintInventoryDeltas(target, null);
+      const { changedItems } = applyInventoryDeltas(inventory, invDeltas, nowIso);
+      const invSuffix = changedItems.length > 0 ? ' Parts restored to inventory.' : '';
+
+      const path = `organizations/${activeOrgId}/complaints/${complaintId}`;
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'organizations', activeOrgId, 'complaints', complaintId));
+        for (const change of changedItems) {
+          batch.update(doc(db, 'organizations', activeOrgId, 'inventory', change.item.id), {
+            quantity: change.nextQuantity,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        showToast(`Complaint deleted.${invSuffix}`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [activeOrgId, complaints, inventory, showToast]
+  );
+
+  const createInventoryItem = useCallback(
+    async (payload: CreateInventoryItemPayload): Promise<InventoryItem> => {
+      if (!activeOrgId || !user || !organization) throw new Error('Workspace not ready.');
+      const validationErr = validateInventoryItemInput(payload);
+      if (validationErr) throw new Error(validationErr);
+
+      const itemId = makeSafeId('inv');
+      const cleanDoc = {
+        orgId: activeOrgId,
+        name: sanitizeText(payload.name, SCHEMA_LIMITS.inventoryNameMax),
+        sku: sanitizeText(payload.sku, SCHEMA_LIMITS.inventorySkuMax).toUpperCase(),
+        category: sanitizeText(payload.category, SCHEMA_LIMITS.inventoryCategoryMax),
+        unit: sanitizeText(payload.unit, SCHEMA_LIMITS.inventoryUnitMax) || 'pcs',
+        unitPrice: roundCurrency(Math.max(0, Number(payload.unitPrice) || 0)),
+        quantity: roundQuantity(Math.min(MAX_INVENTORY_QUANTITY, Math.max(0, Number(payload.quantity) || 0))),
+        lowStockThreshold: roundQuantity(
+          Math.min(MAX_INVENTORY_QUANTITY, Math.max(0, Number(payload.lowStockThreshold) || 0))
+        ),
+        currency: organization.currency,
+        notes: sanitizeMultilineText(payload.notes, SCHEMA_LIMITS.inventoryNotesMax),
+        createdBy: user.uid,
+      };
+
+      const nowIso = new Date().toISOString();
+      const itemObj: InventoryItem = {
+        id: itemId,
+        ...cleanDoc,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const path = `organizations/${activeOrgId}/inventory/${itemId}`;
+      try {
+        await setDoc(doc(db, 'organizations', activeOrgId, 'inventory', itemId), {
+          ...cleanDoc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Added "${cleanDoc.name}" to shared inventory.`);
+        return itemObj;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [activeOrgId, user, organization, showToast]
+  );
+
+  const updateInventoryItem = useCallback(
+    async (existingItem: InventoryItem, payload: CreateInventoryItemPayload): Promise<InventoryItem> => {
+      if (!activeOrgId) throw new Error('Workspace not ready.');
+      const validationErr = validateInventoryItemInput(payload);
+      if (validationErr) throw new Error(validationErr);
+
+      const patch = {
+        name: sanitizeText(payload.name, SCHEMA_LIMITS.inventoryNameMax),
+        sku: sanitizeText(payload.sku, SCHEMA_LIMITS.inventorySkuMax).toUpperCase(),
+        category: sanitizeText(payload.category, SCHEMA_LIMITS.inventoryCategoryMax),
+        unit: sanitizeText(payload.unit, SCHEMA_LIMITS.inventoryUnitMax) || 'pcs',
+        unitPrice: roundCurrency(Math.max(0, Number(payload.unitPrice) || 0)),
+        quantity: roundQuantity(Math.min(MAX_INVENTORY_QUANTITY, Math.max(0, Number(payload.quantity) || 0))),
+        lowStockThreshold: roundQuantity(
+          Math.min(MAX_INVENTORY_QUANTITY, Math.max(0, Number(payload.lowStockThreshold) || 0))
+        ),
+        notes: sanitizeMultilineText(payload.notes, SCHEMA_LIMITS.inventoryNotesMax),
+      };
+
+      const nowIso = new Date().toISOString();
+      const updatedObj: InventoryItem = {
+        ...existingItem,
+        ...patch,
+        updatedAt: nowIso,
+      };
+
+      const path = `organizations/${activeOrgId}/inventory/${existingItem.id}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId, 'inventory', existingItem.id), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Updated "${patch.name}" in inventory.`);
+        return updatedObj;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, showToast]
+  );
+
+  const adjustInventoryStock = useCallback(
+    async (item: InventoryItem, delta: number): Promise<void> => {
+      if (!activeOrgId) throw new Error('Workspace not ready.');
+      const nextQuantity = roundQuantity(
+        Math.min(MAX_INVENTORY_QUANTITY, Math.max(0, (Number(item.quantity) || 0) + delta))
+      );
+
+      const path = `organizations/${activeOrgId}/inventory/${item.id}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId, 'inventory', item.id), {
+          quantity: nextQuantity,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Stock for "${item.name}" updated to ${nextQuantity} ${item.unit || 'pcs'}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, showToast]
+  );
+
+  const deleteInventoryItem = useCallback(
+    async (itemId: string): Promise<void> => {
+      if (!activeOrgId) return;
+
+      const path = `organizations/${activeOrgId}/inventory/${itemId}`;
+      try {
+        await deleteDoc(doc(db, 'organizations', activeOrgId, 'inventory', itemId));
+        showToast('Inventory item deleted.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [activeOrgId, showToast]
+  );
+
+  const updateOrganization = useCallback(
+    async (patch: Partial<Organization>): Promise<void> => {
+      if (!activeOrgId || !organization) return;
+      const merged = {
+        name: sanitizeText(patch.name ?? organization.name, SCHEMA_LIMITS.orgNameMax) || organization.name,
+        taxId: sanitizeText(patch.taxId ?? organization.taxId, SCHEMA_LIMITS.taxIdMax),
+        currency: (patch.currency ?? organization.currency) as CurrencyCode,
+        defaultTaxRate: Math.min(100, Math.max(0, Number(patch.defaultTaxRate ?? organization.defaultTaxRate))),
+        defaultPaymentTermsDays: Math.min(
+          365,
+          Math.max(0, Math.round(Number(patch.defaultPaymentTermsDays ?? organization.defaultPaymentTermsDays)))
+        ),
+        invoicePrefix: sanitizeText(patch.invoicePrefix ?? organization.invoicePrefix, SCHEMA_LIMITS.invoicePrefixMax)
+          .toUpperCase()
+          .replace(/[^A-Z0-9-]/g, ''),
+        headerMotto: sanitizeText(patch.headerMotto ?? organization.headerMotto, 120),
+        mobileNo: sanitizeText(patch.mobileNo ?? organization.mobileNo, 80),
+        defaultDivision: sanitizeText(patch.defaultDivision ?? organization.defaultDivision, 80),
+        termsAndConditions: sanitizeMultilineText(
+          patch.termsAndConditions ?? organization.termsAndConditions,
+          1500
+        ),
+        address: sanitizeText(patch.address ?? organization.address, SCHEMA_LIMITS.addressMax),
+        paymentInstructions: sanitizeMultilineText(
+          patch.paymentInstructions ?? organization.paymentInstructions,
+          SCHEMA_LIMITS.paymentInstructionsMax
+        ),
+        reminderBeforeDays: Math.min(
+          30,
+          Math.max(0, Math.round(Number(patch.reminderBeforeDays ?? organization.reminderBeforeDays)))
+        ),
+        reminderAfterDays: Math.min(
+          90,
+          Math.max(1, Math.round(Number(patch.reminderAfterDays ?? organization.reminderAfterDays)))
+        ),
+      };
+
+      const path = `organizations/${activeOrgId}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId), {
+          ...merged,
+          updatedAt: serverTimestamp(),
+        });
+        showToast('Workspace settings saved to shared database.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, organization, showToast]
+  );
+
+  const inviteMember = useCallback(
+    async (rawEmail: string, role: UserRole, customPermissions?: UserPermissions): Promise<void> => {
+      if (!activeOrgId || !organization || !user) return;
+      if (currentUserRole !== 'admin') {
+        throw new Error('Only workspace administrators can invite team members.');
+      }
+      const email = rawEmail.trim().toLowerCase().slice(0, SCHEMA_LIMITS.emailMax);
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw new Error('Enter a valid teammate email address.');
+      }
+      const inviteId = makeSafeId('inv');
+      const resolvedPerms =
+        role === 'admin'
+          ? { ...FULL_ADMIN_PERMISSIONS }
+          : normalizePermissions(customPermissions);
+      const inviteDoc = {
+        orgId: activeOrgId,
+        orgName: organization.name.slice(0, SCHEMA_LIMITS.orgNameMax),
+        email,
+        role,
+        permissions: resolvedPerms,
+        status: 'pending' as const,
+        invitedBy: user.uid,
+      };
+
+      const path = `orgInvites/${inviteId}`;
+      try {
+        await setDoc(doc(db, 'orgInvites', inviteId), {
+          ...inviteDoc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Invite created for ${email}. Permissions will apply automatically when they sign in.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [activeOrgId, currentUserRole, organization, user, showToast]
+  );
+
+  const updateMemberPermissions = useCallback(
+    async (memberUid: string, role: UserRole, permissions: UserPermissions): Promise<void> => {
+      if (!activeOrgId || !user) return;
+      if (currentUserRole !== 'admin') {
+        throw new Error('Only workspace administrators can update user permissions.');
+      }
+      if (memberUid === user.uid && role !== 'admin') {
+        throw new Error('You cannot remove your own Admin role.');
+      }
+
+      const cleanPerms =
+        role === 'admin' ? { ...FULL_ADMIN_PERMISSIONS } : normalizePermissions(permissions);
+
+      const path = `organizations/${activeOrgId}/members/${memberUid}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId, 'members', memberUid), {
+          role,
+          permissions: cleanPerms,
+        });
+        showToast('User permissions saved.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, currentUserRole, showToast, user]
+  );
+
+  const revokeInvite = useCallback(
+    async (invite: OrgInvite): Promise<void> => {
+      const path = `orgInvites/${invite.id}`;
+      try {
+        await updateDoc(doc(db, 'orgInvites', invite.id), {
+          status: 'revoked',
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Invite for ${invite.email} revoked.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [showToast]
+  );
+
+  const acceptInvite = useCallback(
+    async (invite: OrgInvite): Promise<void> => {
+      if (mode !== 'firebase' || !user) return;
+      const path = `organizations/${invite.orgId}/members/${user.uid}`;
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'orgInvites', invite.id), {
+          status: 'accepted',
+          updatedAt: serverTimestamp(),
+        });
+        const memberPayload: Record<string, unknown> = {
+          uid: user.uid,
+          orgId: invite.orgId,
+          email: user.email,
+          displayName: user.displayName,
+          role: invite.role,
+          inviteId: invite.id,
+          joinedAt: serverTimestamp(),
+        };
+        if (invite.permissions) {
+          memberPayload.permissions = normalizePermissions(invite.permissions);
+        }
+        batch.set(doc(db, 'organizations', invite.orgId, 'members', user.uid), memberPayload);
+        batch.update(doc(db, 'users', user.uid), {
+          activeOrgId: invite.orgId,
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        setActiveOrgId(invite.orgId);
+        showToast(`Joined shared workspace "${invite.orgName}".`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      }
+    },
+    [mode, user, showToast]
+  );
+
+  const restoreBackupSnapshot = useCallback(
+    async (snapshot: ErpBackupSnapshot): Promise<void> => {
+      if (!activeOrgId || !user || !organization) {
+        throw new Error('Workspace not ready.');
+      }
+      if (currentUserRole !== 'admin') {
+        throw new Error('Only workspace administrators can restore backups.');
+      }
+
+      const nowIso = new Date().toISOString();
+      const restoredCustomers: Customer[] = snapshot.customers.map((c) => ({
+        ...c,
+        orgId: activeOrgId,
+        createdBy: user.uid,
+        updatedAt: nowIso,
+      }));
+      const restoredBills: Bill[] = snapshot.bills.map((b) => ({
+        ...b,
+        orgId: activeOrgId,
+        createdBy: user.uid,
+        updatedAt: nowIso,
+      }));
+      const restoredReminders: PaymentReminder[] = snapshot.reminders.map((r) => ({
+        ...r,
+        orgId: activeOrgId,
+        createdBy: user.uid,
+        updatedAt: nowIso,
+      }));
+      const restoredComplaints: Complaint[] = snapshot.complaints.map((cmp) => ({
+        ...cmp,
+        orgId: activeOrgId,
+        createdBy: user.uid,
+        closedBy: cmp.status === 'closed' ? user.uid : '',
+        updatedAt: nowIso,
+      }));
+      const restoredInventory: InventoryItem[] = (snapshot.inventory || []).map((it) => ({
+        ...it,
+        orgId: activeOrgId,
+        createdBy: user.uid,
+        updatedAt: nowIso,
+      }));
+
+      const path = `organizations/${activeOrgId}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId), {
+          ...snapshot.organization,
+          updatedAt: serverTimestamp(),
+        });
+
+        const commitChunk = async (
+          ops: Array<{
+            ref: ReturnType<typeof doc>;
+            data: Record<string, unknown>;
+          }>
+        ) => {
+          const CHUNK_SIZE = 350;
+          for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+            const batch = writeBatch(db);
+            for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+              batch.set(op.ref, op.data);
+            }
+            await batch.commit();
+          }
+        };
+
+        // Write customers, bills, complaints, and inventory first so references exist before reminders
+        const primaryOps: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
+
+        for (const c of restoredCustomers) {
+          const { id, createdAt: _c, updatedAt: _u, ...rest } = c;
+          primaryOps.push({
+            ref: doc(db, 'organizations', activeOrgId, 'customers', id),
+            data: { ...rest, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+          });
+        }
+        for (const b of restoredBills) {
+          const { id, createdAt: _c, updatedAt: _u, ...rest } = b;
+          primaryOps.push({
+            ref: doc(db, 'organizations', activeOrgId, 'bills', id),
+            data: { ...rest, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+          });
+        }
+        for (const cmp of restoredComplaints) {
+          const { id, createdAt: _c, updatedAt: _u, ...rest } = cmp;
+          primaryOps.push({
+            ref: doc(db, 'organizations', activeOrgId, 'complaints', id),
+            data: { ...rest, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+          });
+        }
+        for (const inv of restoredInventory) {
+          const { id, createdAt: _c, updatedAt: _u, ...rest } = inv;
+          primaryOps.push({
+            ref: doc(db, 'organizations', activeOrgId, 'inventory', id),
+            data: { ...rest, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+          });
+        }
+
+        await commitChunk(primaryOps);
+
+        if (restoredReminders.length > 0) {
+          const reminderOps = restoredReminders.map((r) => {
+            const { id, createdAt: _c, updatedAt: _u, ...rest } = r;
+            return {
+              ref: doc(db, 'organizations', activeOrgId, 'reminders', id),
+              data: { ...rest, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+            };
+          });
+          await commitChunk(reminderOps);
+        }
+
+        showToast(
+          `Restored ${restoredBills.length} bills, ${restoredCustomers.length} customers, ${restoredComplaints.length} complaints, and ${restoredInventory.length} inventory items.`
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      }
+    },
+    [activeOrgId, currentUserRole, organization, showToast, user]
+  );
+
+  const value: ErpContextValue = useMemo(
+    () => ({
+      mode,
+      user,
+      organization,
+      members,
+      sentInvites,
+      incomingInvites,
+      customers,
+      bills,
+      reminders,
+      complaints,
+      inventory,
+      theme,
+      setTheme,
+      language,
+      setLanguage,
+      t,
+      currentUserRole,
+      currentUserPermissions,
+      isBusy,
+      authError,
+      toastMessage,
+      clearToast,
+      clearAuthError,
+      signInWithEmail,
+      signInWithGoogle,
+      signOut,
+      createBill,
+      updateBill,
+      issueDraftBill,
+      recordPayment,
+      updateBillPaymentDetails,
+      voidBill,
+      deleteBill,
+      createCustomer,
+      updateCustomer,
+      sendAndLogReminder,
+      markReminderStatus,
+      snoozeBillReminder,
+      createComplaint,
+      updateComplaint,
+      closeComplaint,
+      reopenComplaint,
+      deleteComplaint,
+      createInventoryItem,
+      updateInventoryItem,
+      adjustInventoryStock,
+      deleteInventoryItem,
+      updateOrganization,
+      inviteMember,
+      updateMemberPermissions,
+      revokeInvite,
+      acceptInvite,
+      restoreBackupSnapshot,
+    }),
+    [
+      mode,
+      user,
+      organization,
+      members,
+      sentInvites,
+      incomingInvites,
+      customers,
+      bills,
+      reminders,
+      complaints,
+      inventory,
+      theme,
+      setTheme,
+      language,
+      setLanguage,
+      t,
+      currentUserRole,
+      currentUserPermissions,
+      isBusy,
+      authError,
+      toastMessage,
+      clearToast,
+      clearAuthError,
+      signInWithEmail,
+      signInWithGoogle,
+      signOut,
+      createBill,
+      updateBill,
+      issueDraftBill,
+      recordPayment,
+      updateBillPaymentDetails,
+      voidBill,
+      deleteBill,
+      createCustomer,
+      updateCustomer,
+      sendAndLogReminder,
+      markReminderStatus,
+      snoozeBillReminder,
+      createComplaint,
+      updateComplaint,
+      closeComplaint,
+      reopenComplaint,
+      deleteComplaint,
+      createInventoryItem,
+      updateInventoryItem,
+      adjustInventoryStock,
+      deleteInventoryItem,
+      updateOrganization,
+      inviteMember,
+      updateMemberPermissions,
+      revokeInvite,
+      acceptInvite,
+      restoreBackupSnapshot,
+    ]
+  );
+
+  return <ErpContext.Provider value={value}>{children}</ErpContext.Provider>;
+}
+
+export function useErp(): ErpContextValue {
+  const ctx = useContext(ErpContext);
+  if (!ctx) {
+    throw new Error('useErp must be used inside ErpProvider');
+  }
+  return ctx;
+}

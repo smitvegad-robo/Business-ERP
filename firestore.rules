@@ -1,0 +1,778 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Reusable Hardened Global Primitives
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn();
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'smitkvegad@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidCurrency(val) {
+      return val is string && val.size() <= 8 && val in ['USD', 'EUR', 'GBP', 'INR', 'CAD', 'AUD'];
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isOptionalDateString(val) {
+      return val is string && (val.size() == 0 || (val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$')));
+    }
+
+    // Organization Membership & RBAC Helpers (Master Gate)
+    function memberDocPath(orgId, uid) {
+      return /databases/$(database)/documents/organizations/$(orgId)/members/$(uid);
+    }
+
+    function isOrgMember(orgId) {
+      return isVerifiedUser() && exists(memberDocPath(orgId, request.auth.uid));
+    }
+
+    function isOrgAdmin(orgId) {
+      return isVerifiedUser() && (
+        isBootstrapAdmin() ||
+        (exists(memberDocPath(orgId, request.auth.uid)) &&
+          (get(memberDocPath(orgId, request.auth.uid)).data.role == 'admin' ||
+            request.auth.token.admin == true))
+      );
+    }
+
+    function memberData(orgId) {
+      return get(memberDocPath(orgId, request.auth.uid)).data;
+    }
+
+    function hasPermission(orgId, permKey) {
+      return isOrgAdmin(orgId) || (
+        isOrgMember(orgId) && (
+          !('permissions' in memberData(orgId)) ||
+          (memberData(orgId).permissions is map && memberData(orgId).permissions[permKey] == true)
+        )
+      );
+    }
+
+    function isValidPermissionsMap(perms) {
+      return perms is map &&
+        perms.keys().hasAll([
+          'overview', 'bills', 'inventory', 'complaints',
+          'complaintsViewAmounts', 'reminders', 'customers'
+        ]) &&
+        perms.keys().hasOnly([
+          'overview', 'bills', 'inventory', 'complaints',
+          'complaintsViewAmounts', 'reminders', 'customers'
+        ]) &&
+        perms.overview is bool &&
+        perms.bills is bool &&
+        perms.inventory is bool &&
+        perms.complaints is bool &&
+        perms.complaintsViewAmounts is bool &&
+        perms.reminders is bool &&
+        perms.customers is bool;
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'activeOrgId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'activeOrgId', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        isBoundedString(data.email, 254) &&
+        isBoundedString(data.displayName, 120) &&
+        isValidId(data.activeOrgId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrganization(data) {
+      return data.keys().hasAll([
+          'name', 'taxId', 'currency', 'defaultTaxRate', 'defaultPaymentTermsDays',
+          'invoicePrefix', 'headerMotto', 'mobileNo', 'defaultDivision', 'termsAndConditions',
+          'address', 'paymentInstructions', 'reminderBeforeDays',
+          'reminderAfterDays', 'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'taxId', 'currency', 'defaultTaxRate', 'defaultPaymentTermsDays',
+          'invoicePrefix', 'headerMotto', 'mobileNo', 'defaultDivision', 'termsAndConditions',
+          'address', 'paymentInstructions', 'reminderBeforeDays',
+          'reminderAfterDays', 'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.name, 120) &&
+        isBoundedString(data.taxId, 64) &&
+        isValidCurrency(data.currency) &&
+        data.defaultTaxRate is number && data.defaultTaxRate >= 0 && data.defaultTaxRate <= 100 &&
+        data.defaultPaymentTermsDays is number && data.defaultPaymentTermsDays >= 0 && data.defaultPaymentTermsDays <= 365 &&
+        isBoundedString(data.invoicePrefix, 16) &&
+        isBoundedString(data.headerMotto, 120) &&
+        isBoundedString(data.mobileNo, 80) &&
+        isBoundedString(data.defaultDivision, 80) &&
+        isBoundedString(data.termsAndConditions, 1500) &&
+        isBoundedString(data.address, 300) &&
+        isBoundedString(data.paymentInstructions, 500) &&
+        data.reminderBeforeDays is number && data.reminderBeforeDays >= 0 && data.reminderBeforeDays <= 30 &&
+        data.reminderAfterDays is number && data.reminderAfterDays >= 1 && data.reminderAfterDays <= 90 &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrgMember(data, orgId, memberUid) {
+      return data.keys().hasAll(['uid', 'orgId', 'email', 'displayName', 'role', 'inviteId', 'joinedAt']) &&
+        data.keys().hasOnly(['uid', 'orgId', 'email', 'displayName', 'role', 'permissions', 'inviteId', 'joinedAt']) &&
+        data.uid == memberUid &&
+        isValidId(data.uid) &&
+        data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        isBoundedString(data.email, 254) &&
+        isBoundedString(data.displayName, 120) &&
+        data.role is string && data.role in ['admin', 'staff'] &&
+        (!('permissions' in data) || isValidPermissionsMap(data.permissions)) &&
+        isBoundedString(data.inviteId, 128) &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidOrgInvite(data) {
+      return data.keys().hasAll(['orgId', 'orgName', 'email', 'role', 'status', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['orgId', 'orgName', 'email', 'role', 'permissions', 'status', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.orgId) &&
+        isNonEmptyString(data.orgName, 120) &&
+        isNonEmptyString(data.email, 254) &&
+        data.role is string && data.role in ['admin', 'staff'] &&
+        (!('permissions' in data) || isValidPermissionsMap(data.permissions)) &&
+        data.status is string && data.status in ['pending', 'accepted', 'revoked'] &&
+        isValidId(data.invitedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data, orgId) {
+      return data.keys().hasAll([
+          'orgId', 'name', 'company', 'email', 'phone', 'billingAddress',
+          'taxId', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgId', 'name', 'company', 'email', 'phone', 'billingAddress',
+          'taxId', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        isNonEmptyString(data.name, 120) &&
+        isBoundedString(data.company, 120) &&
+        isBoundedString(data.email, 254) &&
+        isBoundedString(data.phone, 120) &&
+        isBoundedString(data.billingAddress, 300) &&
+        isBoundedString(data.taxId, 64) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBill(data, orgId) {
+      return data.keys().hasAll([
+          'orgId', 'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+          'customerAddress', 'division',
+          'currency', 'issueDate', 'dueDate', 'paymentTerms', 'items', 'subtotal',
+          'discountType', 'discountValue', 'discountAmount', 'taxRate', 'taxAmount',
+          'totalAmount', 'amountPaid', 'balanceDue', 'status', 'notes',
+          'reminderCount', 'lastReminderAt', 'nextReminderDate',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgId', 'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+          'customerAddress', 'division',
+          'currency', 'issueDate', 'dueDate', 'paymentTerms', 'items', 'subtotal',
+          'discountType', 'discountValue', 'discountAmount', 'taxRate', 'taxAmount',
+          'previousPendingAmount', 'previousPendingBillIds', 'previousPendingBillNumbers',
+          'totalAmount', 'amountPaid', 'balanceDue', 'status',
+          'paymentReceivedBy', 'paymentMethod', 'payments', 'notes',
+          'reminderCount', 'lastReminderAt', 'nextReminderDate',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        isNonEmptyString(data.billNumber, 40) &&
+        isValidId(data.customerId) &&
+        isNonEmptyString(data.customerName, 120) &&
+        isBoundedString(data.customerEmail, 254) &&
+        isBoundedString(data.customerPhone, 120) &&
+        isBoundedString(data.customerAddress, 300) &&
+        isBoundedString(data.division, 80) &&
+        isValidCurrency(data.currency) &&
+        isValidDateString(data.issueDate) &&
+        isValidDateString(data.dueDate) &&
+        isBoundedString(data.paymentTerms, 40) &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
+        data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000000 &&
+        data.discountType is string && data.discountType in ['fixed', 'percent'] &&
+        data.discountValue is number && data.discountValue >= 0 && data.discountValue <= 1000000000 &&
+        data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 1000000000 &&
+        data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100 &&
+        data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 1000000000 &&
+        (!('previousPendingAmount' in data) || (data.previousPendingAmount is number && data.previousPendingAmount >= 0 && data.previousPendingAmount <= 1000000000)) &&
+        (!('previousPendingBillIds' in data) || (data.previousPendingBillIds is list && data.previousPendingBillIds.size() <= 50 && (data.previousPendingBillIds.size() == 0 || isValidId(data.previousPendingBillIds[0])))) &&
+        (!('previousPendingBillNumbers' in data) || isBoundedString(data.previousPendingBillNumbers, 200)) &&
+        data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1000000000 &&
+        data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 1000000000 && data.amountPaid <= data.totalAmount + 0.01 &&
+        data.balanceDue is number && data.balanceDue >= 0 && data.balanceDue <= 1000000000 && data.balanceDue <= data.totalAmount + 0.01 &&
+        data.status is string && data.status in ['draft', 'issued', 'partially_paid', 'paid', 'void'] &&
+        (!('paymentReceivedBy' in data) || isBoundedString(data.paymentReceivedBy, 120)) &&
+        (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod in ['', 'upi', 'cash'])) &&
+        (!('payments' in data) || (data.payments is list && data.payments.size() <= 50 && (data.payments.size() == 0 || data.payments[0] is map))) &&
+        isBoundedString(data.notes, 1000) &&
+        data.reminderCount is number && data.reminderCount >= 0 && data.reminderCount <= 10000 &&
+        isBoundedString(data.lastReminderAt, 40) &&
+        isOptionalDateString(data.nextReminderDate) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReminder(data, orgId) {
+      return data.keys().hasAll([
+          'orgId', 'billId', 'billNumber', 'customerId', 'customerName', 'customerEmail',
+          'channel', 'tone', 'subject', 'message', 'status', 'scheduledFor', 'sentAt',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgId', 'billId', 'billNumber', 'customerId', 'customerName', 'customerEmail',
+          'channel', 'tone', 'subject', 'message', 'status', 'scheduledFor', 'sentAt',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        isValidId(data.billId) &&
+        isNonEmptyString(data.billNumber, 40) &&
+        isValidId(data.customerId) &&
+        isNonEmptyString(data.customerName, 120) &&
+        isBoundedString(data.customerEmail, 254) &&
+        data.channel is string && data.channel in ['email', 'whatsapp', 'sms', 'phone'] &&
+        data.tone is string && data.tone in ['friendly', 'firm', 'final'] &&
+        isNonEmptyString(data.subject, 160) &&
+        isNonEmptyString(data.message, 2000) &&
+        data.status is string && data.status in ['scheduled', 'sent', 'acknowledged'] &&
+        isOptionalDateString(data.scheduledFor) &&
+        isBoundedString(data.sentAt, 40) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidComplaint(data, orgId) {
+      return data.keys().hasAll([
+          'orgId', 'complaintNumber', 'customerId', 'customerName', 'customerPhone',
+          'customerAddress', 'division', 'issueDescription', 'reportedDate', 'status',
+          'assignedTo', 'workDone', 'amountReceived', 'currency', 'closedDate', 'closedBy',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgId', 'complaintNumber', 'customerId', 'customerName', 'customerPhone',
+          'customerAddress', 'division', 'issueDescription', 'reportedDate', 'status',
+          'assignedTo', 'workDone', 'partsUsed', 'amountReceived', 'currency', 'closedDate', 'closedBy',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        isNonEmptyString(data.complaintNumber, 40) &&
+        data.customerId is string && (data.customerId.size() == 0 || isValidId(data.customerId)) &&
+        isNonEmptyString(data.customerName, 120) &&
+        isBoundedString(data.customerPhone, 120) &&
+        isBoundedString(data.customerAddress, 300) &&
+        isBoundedString(data.division, 80) &&
+        isNonEmptyString(data.issueDescription, 1000) &&
+        isValidDateString(data.reportedDate) &&
+        data.status is string && data.status in ['open', 'in_progress', 'closed'] &&
+        isBoundedString(data.assignedTo, 120) &&
+        isBoundedString(data.workDone, 1500) &&
+        (!('partsUsed' in data) || (data.partsUsed is list && data.partsUsed.size() <= 30 && (data.partsUsed.size() == 0 || data.partsUsed[0] is map))) &&
+        data.amountReceived is number && data.amountReceived >= 0 && data.amountReceived <= 1000000000 &&
+        isValidCurrency(data.currency) &&
+        isOptionalDateString(data.closedDate) &&
+        data.closedBy is string && (data.closedBy.size() == 0 || isValidId(data.closedBy)) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryItem(data, orgId) {
+      return data.keys().hasAll([
+          'orgId', 'name', 'sku', 'category', 'unit', 'unitPrice',
+          'quantity', 'lowStockThreshold', 'currency', 'notes',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgId', 'name', 'sku', 'category', 'unit', 'unitPrice',
+          'quantity', 'lowStockThreshold', 'currency', 'notes',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        isNonEmptyString(data.name, 120) &&
+        isBoundedString(data.sku, 40) &&
+        isBoundedString(data.category, 80) &&
+        isBoundedString(data.unit, 24) &&
+        data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 1000000000 &&
+        data.quantity is number && data.quantity >= 0 && data.quantity <= 1000000 &&
+        data.lowStockThreshold is number && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 1000000 &&
+        isValidCurrency(data.currency) &&
+        isBoundedString(data.notes, 500) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Private User Profiles (/users/{userId}) — PII Isolated
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'activeOrgId', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Shared Organization Invites (/orgInvites/{inviteId})
+    // -------------------------------------------------------------------------
+    match /orgInvites/{inviteId} {
+      allow get: if isVerifiedUser() && isValidId(inviteId) && (
+        existing().email == request.auth.token.email ||
+        isOrgMember(existing().orgId)
+      );
+      allow list: if isVerifiedUser() && (
+        existing().email == request.auth.token.email ||
+        existing().invitedBy == request.auth.uid
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(inviteId) &&
+        isValidOrgInvite(incoming()) &&
+        incoming().invitedBy == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isOrgAdmin(incoming().orgId);
+      allow update: if isVerifiedUser() &&
+        isValidId(inviteId) &&
+        isValidOrgInvite(incoming()) &&
+        incoming().orgId == existing().orgId &&
+        incoming().email == existing().email &&
+        incoming().invitedBy == existing().invitedBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action: Invited user accepts invite atomically with member creation
+          (
+            existing().status == 'pending' &&
+            existing().email == request.auth.token.email &&
+            incoming().status == 'accepted' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            existsAfter(memberDocPath(existing().orgId, request.auth.uid))
+          ) ||
+          // Action: Org admin revokes pending invite
+          (
+            isOrgAdmin(existing().orgId) &&
+            existing().status == 'pending' &&
+            incoming().status == 'revoked' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(inviteId) && isOrgAdmin(existing().orgId);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Organizations (/organizations/{orgId}) & Subcollections
+    // -------------------------------------------------------------------------
+    match /organizations/{orgId} {
+      allow get: if isVerifiedUser() && isValidId(orgId) && isOrgMember(orgId);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(orgId) &&
+        isValidOrganization(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(memberDocPath(orgId, request.auth.uid));
+      allow update: if isVerifiedUser() &&
+        isValidId(orgId) &&
+        isValidOrganization(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isOrgAdmin(orgId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'taxId', 'currency', 'defaultTaxRate', 'defaultPaymentTermsDays',
+          'invoicePrefix', 'headerMotto', 'mobileNo', 'defaultDivision', 'termsAndConditions',
+          'address', 'paymentInstructions', 'reminderBeforeDays',
+          'reminderAfterDays', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // 3a. Organization Members (/organizations/{orgId}/members/{memberUid})
+      match /members/{memberUid} {
+        allow get: if isVerifiedUser() && isValidId(orgId) && isValidId(memberUid) && isOrgMember(orgId);
+        allow list: if isVerifiedUser() && isValidId(orgId) && isOrgMember(orgId) && existing().orgId == orgId;
+        allow create: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(memberUid) &&
+          isValidOrgMember(incoming(), orgId, memberUid) &&
+          incoming().joinedAt == request.time && (
+            // Action: Org founder bootstrapping initial admin membership atomically
+            (
+              memberUid == request.auth.uid &&
+              incoming().role == 'admin' &&
+              incoming().inviteId == '' &&
+              getAfter(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid
+            ) ||
+            // Action: Org admin adding a member directly
+            (
+              isOrgAdmin(orgId)
+            ) ||
+            // Action: Invited teammate joining atomically by accepting their verified invite
+            (
+              memberUid == request.auth.uid &&
+              incoming().email == request.auth.token.email &&
+              isValidId(incoming().inviteId) &&
+              get(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data.orgId == orgId &&
+              get(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data.email == request.auth.token.email &&
+              get(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data.status == 'pending' &&
+              incoming().role == get(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data.role &&
+              (
+                (!('permissions' in get(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data) && !('permissions' in incoming())) ||
+                (('permissions' in get(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data) && ('permissions' in incoming()) && incoming().permissions == get(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data.permissions)
+              ) &&
+              getAfter(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data.status == 'accepted'
+            )
+          );
+        allow update: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(memberUid) &&
+          isValidOrgMember(incoming(), orgId, memberUid) &&
+          incoming().uid == existing().uid &&
+          incoming().orgId == existing().orgId &&
+          incoming().inviteId == existing().inviteId &&
+          incoming().joinedAt == existing().joinedAt && (
+            // Tier 1: Org admin updating member role and granular permissions
+            (
+              isOrgAdmin(orgId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['role', 'permissions', 'displayName'])
+            ) ||
+            // Tier 2: Member updating own display name only (cannot escalate role or permissions)
+            (
+              memberUid == request.auth.uid &&
+              isOrgMember(orgId) &&
+              incoming().role == existing().role &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName'])
+            )
+          );
+        allow delete: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(memberUid) &&
+          isOrgAdmin(orgId) &&
+          memberUid != request.auth.uid;
+      }
+
+      // 3b. Customers Directory (/organizations/{orgId}/customers/{customerId})
+      match /customers/{customerId} {
+        allow get: if isVerifiedUser() && isValidId(orgId) && isValidId(customerId) && (
+          hasPermission(orgId, 'customers') || hasPermission(orgId, 'bills') || hasPermission(orgId, 'complaints')
+        );
+        allow list: if isVerifiedUser() && isValidId(orgId) && (
+          hasPermission(orgId, 'customers') || hasPermission(orgId, 'bills') || hasPermission(orgId, 'complaints')
+        ) && existing().orgId == orgId;
+        allow create: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(customerId) &&
+          isValidCustomer(incoming(), orgId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (hasPermission(orgId, 'customers') || hasPermission(orgId, 'bills'));
+        allow update: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(customerId) &&
+          isValidCustomer(incoming(), orgId) &&
+          incoming().orgId == existing().orgId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (hasPermission(orgId, 'customers') || hasPermission(orgId, 'bills')) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'company', 'email', 'phone', 'billingAddress', 'taxId', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser() && isValidId(orgId) && isValidId(customerId) && isOrgAdmin(orgId);
+      }
+
+      // 3c. Direct Bills & Invoices (/organizations/{orgId}/bills/{billId})
+      match /bills/{billId} {
+        allow get: if isVerifiedUser() && isValidId(orgId) && isValidId(billId) && (
+          hasPermission(orgId, 'bills') || hasPermission(orgId, 'overview') || hasPermission(orgId, 'reminders')
+        );
+        allow list: if isVerifiedUser() && isValidId(orgId) && (
+          hasPermission(orgId, 'bills') || hasPermission(orgId, 'overview') || hasPermission(orgId, 'reminders')
+        ) && existing().orgId == orgId;
+        allow create: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(billId) &&
+          isValidBill(incoming(), orgId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasPermission(orgId, 'bills');
+        allow update: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(billId) &&
+          isValidBill(incoming(), orgId) &&
+          incoming().orgId == existing().orgId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            // Terminal state lock: only org admins can modify voided bills
+            (
+              isOrgAdmin(orgId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+                'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',
+                'items', 'subtotal', 'discountType', 'discountValue', 'discountAmount',
+                'taxRate', 'taxAmount', 'previousPendingAmount', 'previousPendingBillIds',
+                'previousPendingBillNumbers', 'totalAmount', 'amountPaid', 'balanceDue',
+                'status', 'paymentReceivedBy', 'paymentMethod', 'payments', 'notes',
+                'reminderCount', 'lastReminderAt', 'nextReminderDate', 'updatedAt'
+              ])
+            ) ||
+            // Action: Record payment / settle invoice / update payment info (non-void bills)
+            (
+              hasPermission(orgId, 'bills') &&
+              existing().status != 'void' &&
+              incoming().status in ['issued', 'partially_paid', 'paid'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'amountPaid', 'balanceDue', 'status', 'paymentReceivedBy', 'paymentMethod',
+                'payments', 'nextReminderDate', 'updatedAt'
+              ])
+            ) ||
+            // Action: Log or schedule payment reminder on bill
+            (
+              (hasPermission(orgId, 'reminders') || hasPermission(orgId, 'bills')) &&
+              existing().status != 'void' &&
+              existing().status != 'paid' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'reminderCount', 'lastReminderAt', 'nextReminderDate', 'updatedAt'
+              ])
+            ) ||
+            // Action: Edit non-void bill details (items, customer, dates, numbers, totals, payment info)
+            (
+              hasPermission(orgId, 'bills') &&
+              existing().status != 'void' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+                'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',
+                'items', 'subtotal', 'discountType', 'discountValue', 'discountAmount',
+                'taxRate', 'taxAmount', 'previousPendingAmount', 'previousPendingBillIds',
+                'previousPendingBillNumbers', 'totalAmount', 'amountPaid', 'balanceDue', 'status',
+                'paymentReceivedBy', 'paymentMethod', 'payments', 'notes', 'nextReminderDate', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidId(orgId) && isValidId(billId) && isOrgAdmin(orgId);
+      }
+
+      // 3d. Payment Reminders (/organizations/{orgId}/reminders/{reminderId})
+      match /reminders/{reminderId} {
+        allow get: if isVerifiedUser() && isValidId(orgId) && isValidId(reminderId) && hasPermission(orgId, 'reminders');
+        allow list: if isVerifiedUser() && isValidId(orgId) && hasPermission(orgId, 'reminders') && existing().orgId == orgId;
+        allow create: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(reminderId) &&
+          isValidReminder(incoming(), orgId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasPermission(orgId, 'reminders') &&
+          exists(/databases/$(database)/documents/organizations/$(orgId)/bills/$(incoming().billId));
+        allow update: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(reminderId) &&
+          isValidReminder(incoming(), orgId) &&
+          incoming().orgId == existing().orgId &&
+          incoming().billId == existing().billId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasPermission(orgId, 'reminders') && (
+            // Action: Mark reminder sent or acknowledged
+            (
+              existing().status != 'acknowledged' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sentAt', 'scheduledFor', 'updatedAt'])
+            ) ||
+            // Action: Admin correction
+            (
+              isOrgAdmin(orgId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'channel', 'tone', 'subject', 'message', 'scheduledFor', 'sentAt', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidId(orgId) && isValidId(reminderId) && isOrgAdmin(orgId);
+      }
+
+      // 3e. Customer Complaints (/organizations/{orgId}/complaints/{complaintId})
+      match /complaints/{complaintId} {
+        allow get: if isVerifiedUser() && isValidId(orgId) && isValidId(complaintId) && hasPermission(orgId, 'complaints');
+        allow list: if isVerifiedUser() && isValidId(orgId) && hasPermission(orgId, 'complaints') && existing().orgId == orgId;
+        allow create: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(complaintId) &&
+          isValidComplaint(incoming(), orgId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasPermission(orgId, 'complaints') && (
+            // Standard member create: open or in-progress complaint with empty closure fields
+            (
+              incoming().status in ['open', 'in_progress'] &&
+              incoming().workDone == '' &&
+              incoming().amountReceived == 0 &&
+              incoming().closedDate == '' &&
+              incoming().closedBy == ''
+            ) ||
+            // Admin-only restore of an already-closed complaint from an offline backup
+            (
+              isOrgAdmin(orgId) &&
+              incoming().status == 'closed' &&
+              isNonEmptyString(incoming().workDone, 1500) &&
+              isValidDateString(incoming().closedDate) &&
+              incoming().closedBy == request.auth.uid
+            )
+          );
+        allow update: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(complaintId) &&
+          isValidComplaint(incoming(), orgId) &&
+          incoming().orgId == existing().orgId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasPermission(orgId, 'complaints') && (
+            // Action: Close an open or in-progress complaint with work done, replaced parts, and amount received
+            (
+              existing().status != 'closed' &&
+              incoming().status == 'closed' &&
+              isNonEmptyString(incoming().workDone, 1500) &&
+              isValidDateString(incoming().closedDate) &&
+              incoming().closedBy == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'workDone', 'partsUsed', 'amountReceived', 'closedDate', 'closedBy', 'assignedTo', 'updatedAt'
+              ])
+            ) ||
+            // Action: Edit an open or in-progress complaint (cannot forge closure fields)
+            (
+              existing().status != 'closed' &&
+              incoming().status in ['open', 'in_progress'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'complaintNumber', 'customerId', 'customerName', 'customerPhone',
+                'customerAddress', 'division', 'issueDescription', 'reportedDate',
+                'status', 'assignedTo', 'updatedAt'
+              ])
+            ) ||
+            // Action: Org admin correction (reopen or update closed complaint resolution/parts/amount)
+            (
+              isOrgAdmin(orgId) &&
+              (incoming().status != 'closed' || (isNonEmptyString(incoming().workDone, 1500) && isValidDateString(incoming().closedDate))) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'complaintNumber', 'customerId', 'customerName', 'customerPhone',
+                'customerAddress', 'division', 'issueDescription', 'reportedDate',
+                'status', 'assignedTo', 'workDone', 'partsUsed', 'amountReceived', 'currency',
+                'closedDate', 'closedBy', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidId(orgId) && isValidId(complaintId) && isOrgAdmin(orgId);
+      }
+
+      // 3f. Inventory Catalog (/organizations/{orgId}/inventory/{itemId})
+      match /inventory/{itemId} {
+        allow get: if isVerifiedUser() && isValidId(orgId) && isValidId(itemId) && (
+          hasPermission(orgId, 'inventory') || hasPermission(orgId, 'bills') || hasPermission(orgId, 'complaints')
+        );
+        allow list: if isVerifiedUser() && isValidId(orgId) && (
+          hasPermission(orgId, 'inventory') || hasPermission(orgId, 'bills') || hasPermission(orgId, 'complaints')
+        ) && existing().orgId == orgId;
+        allow create: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(itemId) &&
+          isValidInventoryItem(incoming(), orgId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasPermission(orgId, 'inventory');
+        allow update: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(itemId) &&
+          isValidInventoryItem(incoming(), orgId) &&
+          incoming().orgId == existing().orgId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            // Action: Automatic stock deduction from sales bills or complaint part replacements
+            (
+              (hasPermission(orgId, 'inventory') || hasPermission(orgId, 'bills') || hasPermission(orgId, 'complaints')) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt'])
+            ) ||
+            // Action: Full inventory catalog edits (requires inventory permission)
+            (
+              hasPermission(orgId, 'inventory') &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'sku', 'category', 'unit', 'unitPrice',
+                'quantity', 'lowStockThreshold', 'currency', 'notes', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidId(orgId) && isValidId(itemId) && isOrgAdmin(orgId);
+      }
+    }
+  }
+}

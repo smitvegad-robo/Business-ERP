@@ -1,0 +1,366 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile linking an authenticated user to their active ERP organization.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "activeOrgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "activeOrgId", "createdAt", "updatedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Shared business ERP workspace holding company billing profile and reminder schedule defaults.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "taxId": { "type": "string", "maxLength": 64 },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "CAD", "AUD"], "maxLength": 8 },
+        "defaultTaxRate": { "type": "number" },
+        "defaultPaymentTermsDays": { "type": "number" },
+        "invoicePrefix": { "type": "string", "maxLength": 16 },
+        "headerMotto": { "type": "string", "maxLength": 120 },
+        "mobileNo": { "type": "string", "maxLength": 80 },
+        "defaultDivision": { "type": "string", "maxLength": 80 },
+        "termsAndConditions": { "type": "string", "maxLength": 1500 },
+        "address": { "type": "string", "maxLength": 300 },
+        "paymentInstructions": { "type": "string", "maxLength": 500 },
+        "reminderBeforeDays": { "type": "number" },
+        "reminderAfterDays": { "type": "number" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "taxId",
+        "currency",
+        "defaultTaxRate",
+        "defaultPaymentTermsDays",
+        "invoicePrefix",
+        "headerMotto",
+        "mobileNo",
+        "defaultDivision",
+        "termsAndConditions",
+        "address",
+        "paymentInstructions",
+        "reminderBeforeDays",
+        "reminderAfterDays",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrgMember": {
+      "title": "OrgMember",
+      "description": "Team member record granting role-based and granular module permissions to the shared organization database.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "staff"] },
+        "permissions": {
+          "type": "object",
+          "description": "Granular boolean flags controlling module visibility, data reads/writes, and complaint amount privacy."
+        },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "orgId", "email", "displayName", "role", "inviteId", "joinedAt"]
+    },
+    "OrgInvite": {
+      "title": "OrgInvite",
+      "description": "Pending or accepted team invitation allowing a teammate to join a shared ERP workspace with pre-assigned permissions.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["admin", "staff"] },
+        "permissions": {
+          "type": "object",
+          "description": "Pre-assigned granular permission flags copied onto the member document when the invite is accepted."
+        },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "invitedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "orgName", "email", "role", "status", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Billing client record stored in the shared organization directory.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "company": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 120 },
+        "billingAddress": { "type": "string", "maxLength": 300 },
+        "taxId": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgId",
+        "name",
+        "company",
+        "email",
+        "phone",
+        "billingAddress",
+        "taxId",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Bill": {
+      "title": "Bill",
+      "description": "Direct business invoice/bill with bounded line items, tax, payments, and reminder tracking.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "billNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerEmail": { "type": "string", "maxLength": 254 },
+        "customerPhone": { "type": "string", "maxLength": 120 },
+        "customerAddress": { "type": "string", "maxLength": 300 },
+        "division": { "type": "string", "maxLength": 80 },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "CAD", "AUD"], "maxLength": 8 },
+        "issueDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "dueDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "paymentTerms": { "type": "string", "maxLength": 40 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountType": { "type": "string", "enum": ["fixed", "percent"] },
+        "discountValue": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "previousPendingAmount": { "type": "number" },
+        "previousPendingBillIds": { "type": "array" },
+        "previousPendingBillNumbers": { "type": "string", "maxLength": 200 },
+        "totalAmount": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "balanceDue": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "issued", "partially_paid", "paid", "void"] },
+        "paymentReceivedBy": { "type": "string", "maxLength": 120 },
+        "paymentMethod": { "type": "string", "enum": ["", "upi", "cash"], "maxLength": 16 },
+        "payments": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "reminderCount": { "type": "number" },
+        "lastReminderAt": { "type": "string", "maxLength": 40 },
+        "nextReminderDate": { "type": "string", "maxLength": 10 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgId",
+        "billNumber",
+        "customerId",
+        "customerName",
+        "customerEmail",
+        "customerPhone",
+        "customerAddress",
+        "division",
+        "currency",
+        "issueDate",
+        "dueDate",
+        "paymentTerms",
+        "items",
+        "subtotal",
+        "discountType",
+        "discountValue",
+        "discountAmount",
+        "taxRate",
+        "taxAmount",
+        "totalAmount",
+        "amountPaid",
+        "balanceDue",
+        "status",
+        "notes",
+        "reminderCount",
+        "lastReminderAt",
+        "nextReminderDate",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentReminder": {
+      "title": "PaymentReminder",
+      "description": "Scheduled or dispatched payment reminder attached to a bill inside an organization.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "billId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "billNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerEmail": { "type": "string", "maxLength": 254 },
+        "channel": { "type": "string", "enum": ["email", "whatsapp", "sms", "phone"] },
+        "tone": { "type": "string", "enum": ["friendly", "firm", "final"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["scheduled", "sent", "acknowledged"] },
+        "scheduledFor": { "type": "string", "maxLength": 10 },
+        "sentAt": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgId",
+        "billId",
+        "billNumber",
+        "customerId",
+        "customerName",
+        "customerEmail",
+        "channel",
+        "tone",
+        "subject",
+        "message",
+        "status",
+        "scheduledFor",
+        "sentAt",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Complaint": {
+      "title": "Complaint",
+      "description": "Customer service complaint ticket with resolution work summary and service amount received on closure.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "complaintNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 120 },
+        "customerAddress": { "type": "string", "maxLength": 300 },
+        "division": { "type": "string", "maxLength": 80 },
+        "issueDescription": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "reportedDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["open", "in_progress", "closed"] },
+        "assignedTo": { "type": "string", "maxLength": 120 },
+        "workDone": { "type": "string", "maxLength": 1500 },
+        "partsUsed": { "type": "array" },
+        "amountReceived": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "CAD", "AUD"], "maxLength": 8 },
+        "closedDate": { "type": "string", "maxLength": 10 },
+        "closedBy": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgId",
+        "complaintNumber",
+        "customerId",
+        "customerName",
+        "customerPhone",
+        "customerAddress",
+        "division",
+        "issueDescription",
+        "reportedDate",
+        "status",
+        "assignedTo",
+        "workDone",
+        "amountReceived",
+        "currency",
+        "closedDate",
+        "closedBy",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Stock catalog item with unit price, available quantity, and low-stock threshold, auto-synced with sales bills and complaint part replacements.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sku": { "type": "string", "maxLength": 40 },
+        "category": { "type": "string", "maxLength": 80 },
+        "unit": { "type": "string", "maxLength": 24 },
+        "unitPrice": { "type": "number" },
+        "quantity": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "INR", "CAD", "AUD"], "maxLength": 8 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgId",
+        "name",
+        "sku",
+        "category",
+        "unit",
+        "unitPrice",
+        "quantity",
+        "lowStockThreshold",
+        "currency",
+        "notes",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile storing active organization membership reference."
+    },
+    "/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Shared ERP organization workspace configuration and reminder schedule defaults."
+    },
+    "/organizations/{orgId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/OrgMember" },
+      "description": "Authoritative team membership and RBAC role records for an organization."
+    },
+    "/orgInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/OrgInvite" },
+      "description": "Team invitations enabling teammates to join a shared ERP organization."
+    },
+    "/organizations/{orgId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Shared billing client directory for an organization."
+    },
+    "/organizations/{orgId}/bills/{billId}": {
+      "schema": { "$ref": "#/entities/Bill" },
+      "description": "Shared direct invoices and bills with payment status and reminder counters."
+    },
+    "/organizations/{orgId}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/PaymentReminder" },
+      "description": "Payment reminder log and scheduled follow-ups linked to organization bills."
+    },
+    "/organizations/{orgId}/complaints/{complaintId}": {
+      "schema": { "$ref": "#/entities/Complaint" },
+      "description": "Customer service complaints with work resolution logs, replaced parts, and amounts collected on closure."
+    },
+    "/organizations/{orgId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Shared inventory catalog with stock levels automatically updated by sales bills and complaint part replacements."
+    }
+  }
+}

@@ -1,0 +1,288 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "Noto Sans Devanagari", "Noto Sans Gujarati", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "DM Sans", "Noto Sans Devanagari", "Noto Sans Gujarati", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "Plus Jakarta Sans", "DM Sans", "Noto Sans Devanagari", "Noto Sans Gujarati", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: #f8fafc;
+    color: #0f172a;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+/* Dark theme palette across ERP views (explicitly excludes print/PDF .invoice-print-area) */
+html.dark {
+  color-scheme: dark;
+}
+
+html.dark body {
+  background-color: #0b1120;
+  color: #f1f5f9;
+}
+
+html.dark .bg-slate-50:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: #0b1120;
+}
+
+html.dark .bg-white:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .bg-white\/90:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .bg-white\/80:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: #0f172a;
+}
+
+html.dark .bg-white:not(.invoice-print-area) .bg-slate-50:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .bg-slate-50\/70:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .bg-slate-50\/60:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: #162032;
+}
+
+html.dark .bg-slate-100:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: #1e293b;
+}
+
+html.dark .bg-slate-100 .bg-white:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: #0f172a;
+  color: #f8fafc;
+}
+
+html.dark .bg-slate-200:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: #334155;
+}
+
+html.dark button.bg-slate-900:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: #2563eb;
+  color: #ffffff;
+}
+
+html.dark [role="status"].bg-slate-900 {
+  background-color: #1e293b;
+  color: #f8fafc;
+  border: 1px solid #334155;
+}
+
+html.dark [role="status"].bg-slate-900 button {
+  color: #cbd5e1;
+}
+
+html.dark [role="status"].bg-slate-900 button:hover {
+  color: #ffffff;
+}
+
+html.dark .border-slate-200:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .border-slate-200\/80:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .border-slate-300:not(.invoice-print-area):not(.invoice-print-area *) {
+  border-color: #334155;
+}
+
+html.dark .border-slate-100:not(.invoice-print-area):not(.invoice-print-area *) {
+  border-color: #1e293b;
+}
+
+html.dark .divide-slate-200:not(.invoice-print-area):not(.invoice-print-area *) > *,
+html.dark .divide-slate-100:not(.invoice-print-area):not(.invoice-print-area *) > * {
+  border-color: #1e293b;
+}
+
+html.dark .text-slate-900:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-slate-800:not(.invoice-print-area):not(.invoice-print-area *) {
+  color: #f1f5f9;
+}
+
+html.dark .text-slate-700:not(.invoice-print-area):not(.invoice-print-area *) {
+  color: #e2e8f0;
+}
+
+html.dark .text-slate-600:not(.invoice-print-area):not(.invoice-print-area *) {
+  color: #cbd5e1;
+}
+
+html.dark .text-slate-500:not(.invoice-print-area):not(.invoice-print-area *) {
+  color: #94a3b8;
+}
+
+html.dark .text-slate-400:not(.invoice-print-area):not(.invoice-print-area *) {
+  color: #64748b;
+}
+
+html.dark .bg-blue-50:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .bg-blue-50\/70:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: rgba(30, 58, 138, 0.36);
+}
+
+html.dark .border-blue-200:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .border-blue-300:not(.invoice-print-area):not(.invoice-print-area *) {
+  border-color: #1d4ed8;
+}
+
+html.dark .text-blue-700:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-blue-800:not(.invoice-print-area):not(.invoice-print-area *) {
+  color: #60a5fa;
+}
+
+html.dark .text-blue-900:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-blue-950:not(.invoice-print-area):not(.invoice-print-area *) {
+  color: #dbeafe;
+}
+
+html.dark .bg-green-50:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .bg-green-50\/70:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: rgba(20, 83, 45, 0.34);
+}
+
+html.dark .border-green-200:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .border-green-200\/80:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .border-green-300:not(.invoice-print-area):not(.invoice-print-area *) {
+  border-color: #166534;
+}
+
+html.dark .text-green-700:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-green-800:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-green-900:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-green-950:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-green-700\/80:not(.invoice-print-area):not(.invoice-print-area *) {
+  color: #86efac;
+}
+
+html.dark .bg-amber-50:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: rgba(120, 53, 15, 0.35);
+}
+
+html.dark .border-amber-200:not(.invoice-print-area):not(.invoice-print-area *) {
+  border-color: #92400e;
+}
+
+html.dark .text-amber-700:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-amber-800:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-amber-900:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-amber-950:not(.invoice-print-area):not(.invoice-print-area *) {
+  color: #fbbf24;
+}
+
+html.dark .bg-red-50:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: rgba(127, 29, 29, 0.36);
+}
+
+html.dark .border-red-200:not(.invoice-print-area):not(.invoice-print-area *) {
+  border-color: #991b1b;
+}
+
+html.dark .text-red-700:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-red-800:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-red-900:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .text-red-950:not(.invoice-print-area):not(.invoice-print-area *) {
+  color: #fca5a5;
+}
+
+html.dark .hover\:bg-slate-50:hover:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .hover\:bg-slate-50\/60:hover:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .hover\:bg-slate-100:hover:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: #1e293b;
+}
+
+html.dark .hover\:bg-slate-200:hover:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: #334155;
+}
+
+html.dark .hover\:bg-slate-800:hover:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: #1d4ed8;
+}
+
+html.dark .hover\:text-slate-900:hover:not(.invoice-print-area):not(.invoice-print-area *),
+html.dark .hover\:text-slate-700:hover:not(.invoice-print-area):not(.invoice-print-area *) {
+  color: #f8fafc;
+}
+
+html.dark .hover\:bg-blue-100:hover:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: rgba(37, 99, 235, 0.4);
+}
+
+html.dark .hover\:bg-amber-100:hover:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: rgba(146, 64, 14, 0.48);
+}
+
+html.dark .hover\:bg-red-50:hover:not(.invoice-print-area):not(.invoice-print-area *) {
+  background-color: rgba(153, 27, 27, 0.45);
+}
+
+html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.invoice-print-area *),
+html.dark select:not(.invoice-print-area *),
+html.dark textarea:not(.invoice-print-area *) {
+  background-color: #162032;
+  color: #f1f5f9;
+  border-color: #334155;
+}
+
+html.dark input:disabled,
+html.dark select:disabled,
+html.dark textarea:disabled {
+  background-color: #0f172a;
+  color: #94a3b8;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #64748b;
+}
+
+/* Keep printed/PDF invoice paper crisp black-on-white regardless of app theme */
+html.dark .invoice-print-area {
+  background-color: #ffffff !important;
+  color: #000000 !important;
+  border-color: #000000 !important;
+}
+
+.tabular-nums,
+.font-mono {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1, "zero" 0;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  body * {
+    visibility: hidden;
+  }
+  .invoice-print-area,
+  .invoice-print-area * {
+    visibility: visible;
+  }
+  .invoice-scale-outer {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .invoice-scale-inner {
+    transform: none !important;
+    width: 100% !important;
+  }
+  .invoice-print-area {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 12mm !important;
+    margin: 0 !important;
+  }
+}

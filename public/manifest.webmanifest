@@ -1,0 +1,32 @@
+{
+  "id": "./",
+  "name": "Priya Electricals — Billing & ERP",
+  "short_name": "Priya ERP",
+  "description": "Billing, printable PDF invoices, WhatsApp sharing, complaints, and payment reminders for Priya Electricals.",
+  "theme_color": "#1d4ed8",
+  "background_color": "#f8fafc",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "start_url": "./",
+  "scope": "./",
+  "icons": [
+    {
+      "src": "./pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

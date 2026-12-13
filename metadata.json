@@ -1,0 +1,6 @@
+{
+  "name": "Meridian ERP",
+  "description": "Real-time business ERP starting with direct billing, invoicing, and automated payment reminders backed by user authentication and a shared database.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

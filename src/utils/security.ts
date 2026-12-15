@@ -224,10 +224,32 @@ export function recordFailedLoginAttempt(now = Date.now()): LoginRateLimitState 
 
 export function clearLoginRateLimit(): void {
   inMemoryRateLimit = { failedAttempts: 0, lockoutUntil: 0 };
-  const storage = readStorage();
-  if (storage) {
+  if (typeof window === 'undefined') return;
+  const stores: Array<Storage | undefined> = [];
+  try {
+    stores.push(window.localStorage);
+  } catch {
+    // Ignore storage restrictions
+  }
+  try {
+    stores.push(window.sessionStorage);
+  } catch {
+    // Ignore storage restrictions
+  }
+  for (const store of stores) {
+    if (!store) continue;
     try {
-      storage.removeItem(LOGIN_RATE_LIMIT_STORAGE_KEY);
+      store.removeItem(LOGIN_RATE_LIMIT_STORAGE_KEY);
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < store.length; i += 1) {
+        const key = store.key(i);
+        if (key && /login.*(rl|lock|cooldown|rate)/i.test(key)) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const key of keysToRemove) {
+        store.removeItem(key);
+      }
     } catch {
       // Ignore storage error
     }
@@ -258,6 +280,41 @@ export function mapAuthErrorToGenericMessage(err: unknown): string {
   }
 
   return 'Invalid email or password. Please verify your credentials or contact your administrator.';
+}
+
+/**
+ * Formats Firebase Auth errors with their exact error.code and error.message
+ * so authentication issues are transparently shown on the alert banner.
+ */
+export function formatFirebaseAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code.trim()
+      : '';
+  const message =
+    err instanceof Error
+      ? err.message.trim()
+      : typeof err === 'object' && err !== null
+        ? 'message' in err && typeof (err as { message?: unknown }).message === 'string'
+          ? (err as { message: string }).message.trim()
+          : ''
+        : typeof err === 'string'
+          ? err.trim()
+          : '';
+
+  if (code && message) {
+    return `${code}: ${message}`;
+  }
+  if (code) return code;
+  if (message) return message;
+  return 'Authentication failed.';
+}
+
+/**
+ * Maps Firebase Auth sign-up errors with exact code and message.
+ */
+export function mapSignUpErrorToMessage(err: unknown): string {
+  return formatFirebaseAuthError(err);
 }
 
 // ---------------------------------------------------------------------------

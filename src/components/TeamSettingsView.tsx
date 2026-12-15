@@ -7,10 +7,13 @@ import {
   Eye,
   EyeOff,
   Languages,
+  Link2,
   Lock,
+  Mail,
   Monitor,
   Moon,
   Save,
+  Share2,
   Shield,
   SlidersHorizontal,
   Sun,
@@ -20,12 +23,19 @@ import {
 import { useErp } from '../context/ErpContext';
 import type {
   CurrencyCode,
+  OrgInvite,
   OrgMember,
   PermissionPreset,
   ThemePreference,
   UserPermissions,
   UserRole,
 } from '../types/erp';
+import {
+  buildInviteGmailUrl,
+  buildInviteSharePayload,
+  buildInviteUrl,
+  resolveInviteBaseUrl,
+} from '../utils/inviteLinks';
 import { CURRENCY_META, getTodayIsoDate } from '../utils/billingLogic';
 import {
   getDivisionLabel,
@@ -106,6 +116,8 @@ export function TeamSettingsView() {
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [inviting, setInviting] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
+  const [latestCreatedInvite, setLatestCreatedInvite] = useState<OrgInvite | null>(null);
 
   // Per-member inline permission editor state
   const [editingMemberUid, setEditingMemberUid] = useState<string | null>(null);
@@ -130,13 +142,82 @@ export function TeamSettingsView() {
   const [restoring, setRestoring] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const handleCopyAppLink = async () => {
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
     try {
-      await navigator.clipboard.writeText(window.location.origin);
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall through to legacy selection copy fallback
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return copied;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopyAppLink = async () => {
+    const appBaseUrl = resolveInviteBaseUrl(
+      typeof window !== 'undefined' ? window.location : null
+    );
+    const ok = await copyTextToClipboard(appBaseUrl);
+    if (ok) {
       setCopiedLink(true);
       window.setTimeout(() => setCopiedLink(false), 2500);
-    } catch {
-      // Ignore clipboard permission errors
+    }
+  };
+
+  const getShareableInviteUrl = (inviteId: string) => {
+    return buildInviteUrl(inviteId, typeof window !== 'undefined' ? window.location : null);
+  };
+
+  const handleCopyInviteLink = async (inviteId: string) => {
+    const inviteUrl = getShareableInviteUrl(inviteId);
+    const ok = await copyTextToClipboard(inviteUrl);
+    if (ok) {
+      setCopiedInviteId(inviteId);
+      window.setTimeout(() => {
+        setCopiedInviteId((prev) => (prev === inviteId ? null : prev));
+      }, 2500);
+    }
+  };
+
+  const handleShareInvite = async (inv: OrgInvite) => {
+    const inviteUrl = getShareableInviteUrl(inv.id);
+    const sharePayload = buildInviteSharePayload({
+      orgName: inv.orgName || organization?.name || 'Priya Electricals',
+      role: inv.role,
+      permissions: inv.permissions,
+      inviteUrl,
+    });
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share(sharePayload);
+        return;
+      } catch (err) {
+        // Ignore user-cancelled native share sheet; fall back to clipboard on unsupported errors
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
+      }
+    }
+    const ok = await copyTextToClipboard(`${sharePayload.text}\n${sharePayload.url}`);
+    if (ok) {
+      setCopiedInviteId(inv.id);
+      window.setTimeout(() => {
+        setCopiedInviteId((prev) => (prev === inv.id ? null : prev));
+      }, 2500);
     }
   };
 
@@ -206,7 +287,10 @@ export function TeamSettingsView() {
     setInviteError(null);
     setInviting(true);
     try {
-      await inviteMember(inviteEmail, inviteRole, invitePerms);
+      const created = await inviteMember(inviteEmail, inviteRole, invitePerms);
+      if (created) {
+        setLatestCreatedInvite(created);
+      }
       setInviteEmail('');
       setInvitePreset('technician');
       setInviteRole('staff');
@@ -1140,12 +1224,90 @@ export function TeamSettingsView() {
                 className="w-full px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span><TText text={inviting ? 'Sending Invite...' : 'Send Workspace Invite'} /></span>
+                <span><TText text={inviting ? 'Generating Invite Link...' : 'Create Invite Link'} /></span>
               </button>
             </form>
 
+            {latestCreatedInvite &&
+              sentInvites.some((i) => i.id === latestCreatedInvite.id && i.status === 'pending') && (() => {
+                const latestUrl = getShareableInviteUrl(latestCreatedInvite.id);
+                const latestGmailHref = buildInviteGmailUrl({
+                  email: latestCreatedInvite.email,
+                  orgName: latestCreatedInvite.orgName || organization?.name || 'Priya Electricals',
+                  role: latestCreatedInvite.role,
+                  permissions: latestCreatedInvite.permissions,
+                  inviteUrl: latestUrl,
+                });
+                const isLatestCopied = copiedInviteId === latestCreatedInvite.id;
+
+                return (
+                  <div
+                    data-testid="latest-invite-link-card"
+                    className="p-3.5 rounded-lg bg-blue-50 border border-blue-200 space-y-2.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-semibold text-blue-950 min-w-0">
+                        <Link2 className="w-3.5 h-3.5 text-blue-700 shrink-0" aria-hidden="true" />
+                        <span className="truncate">Invite ready for {latestCreatedInvite.email}</span>
+                      </div>
+                      {isLatestCopied && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-semibold shrink-0">
+                          <Check className="w-3 h-3" aria-hidden="true" />
+                          <span>Copied!</span>
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      readOnly
+                      aria-label={`Invite link for ${latestCreatedInvite.email}`}
+                      value={latestUrl}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onClick={(e) => e.currentTarget.select()}
+                      className="w-full font-mono text-[11px] text-blue-950 bg-white border border-blue-200 rounded px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyInviteLink(latestCreatedInvite.id)}
+                        className="px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-white hover:bg-blue-100 border border-blue-300 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                      >
+                        {isLatestCopied ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                            <span>Copied!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Copy Link</span>
+                          </>
+                        )}
+                      </button>
+                      <a
+                        href={latestGmailHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                      >
+                        <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Send via Gmail</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void handleShareInvite(latestCreatedInvite)}
+                        className="px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                      >
+                        <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Share</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
             {sentInvites.filter((i) => i.status === 'pending').length > 0 && (
-              <div className="pt-4 border-t border-slate-100 space-y-2">
+              <div className="pt-4 border-t border-slate-100 space-y-3" data-testid="pending-invites-list">
                 <p className="text-xs font-medium text-slate-500">
                   <TText text="Pending Invites" />
                 </p>
@@ -1153,21 +1315,99 @@ export function TeamSettingsView() {
                   .filter((i) => i.status === 'pending')
                   .map((inv) => {
                     const invResolved = resolveMemberPermissions(inv.role, inv.permissions);
+                    const inviteUrl = getShareableInviteUrl(inv.id);
+                    const gmailHref = buildInviteGmailUrl({
+                      email: inv.email,
+                      orgName: inv.orgName || organization?.name || 'Priya Electricals',
+                      role: inv.role,
+                      permissions: inv.permissions,
+                      inviteUrl,
+                    });
+                    const isCopied = copiedInviteId === inv.id;
+
                     return (
-                      <div key={inv.id} className="flex items-start justify-between gap-2 text-xs">
-                        <div className="min-w-0">
-                          <p className="text-slate-800 font-medium truncate">{inv.email}</p>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            <TText text={summarizeMemberPermissions(inv.role, invResolved)} />
-                          </p>
+                      <div
+                        key={inv.id}
+                        data-testid={`pending-invite-${inv.id}`}
+                        className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <p className="text-slate-900 font-medium truncate">{inv.email}</p>
+                              {isCopied && (
+                                <span
+                                  data-testid={`copied-badge-${inv.id}`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold shrink-0"
+                                >
+                                  <Check className="w-2.5 h-2.5" aria-hidden="true" />
+                                  <span>Copied!</span>
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              <TText text={summarizeMemberPermissions(inv.role, invResolved)} />
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void revokeInvite(inv)}
+                            className="text-red-700 hover:text-red-800 font-medium whitespace-nowrap shrink-0"
+                          >
+                            <TText text="Revoke" />
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void revokeInvite(inv)}
-                          className="text-red-700 hover:text-red-800 font-medium whitespace-nowrap shrink-0"
-                        >
-                          <TText text="Revoke" />
-                        </button>
+
+                        <input
+                          type="text"
+                          readOnly
+                          data-testid={`invite-url-box-${inv.id}`}
+                          aria-label={`Invite link for ${inv.email}`}
+                          value={inviteUrl}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onClick={(e) => e.currentTarget.select()}
+                          className="w-full font-mono text-[11px] text-slate-800 bg-white border border-slate-300 rounded-md px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid={`copy-invite-link-${inv.id}`}
+                            onClick={() => void handleCopyInviteLink(inv.id)}
+                            className="px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                          >
+                            {isCopied ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-700" aria-hidden="true" />
+                                <span>Copied!</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" aria-hidden="true" />
+                                <span>Copy Link</span>
+                              </>
+                            )}
+                          </button>
+                          <a
+                            href={gmailHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-testid={`gmail-invite-link-${inv.id}`}
+                            className="px-2.5 py-1.5 text-[11px] font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                          >
+                            <Mail className="w-3 h-3" aria-hidden="true" />
+                            <span>Send via Gmail</span>
+                          </a>
+                          <button
+                            type="button"
+                            data-testid={`share-invite-link-${inv.id}`}
+                            onClick={() => void handleShareInvite(inv)}
+                            className="px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                          >
+                            <Share2 className="w-3 h-3" aria-hidden="true" />
+                            <span>Share</span>
+                          </button>
+                        </div>
                       </div>
                     );
                   })}

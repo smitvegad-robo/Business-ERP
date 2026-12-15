@@ -20,7 +20,9 @@ service cloud.firestore {
     }
 
     function isBootstrapAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'smitkvegad@gmail.com';
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'smitkvegad@gmail.com';
     }
 
     function isValidId(id) {
@@ -69,7 +71,7 @@ service cloud.firestore {
         isBootstrapAdmin() ||
         (exists(memberDocPath(orgId, request.auth.uid)) &&
           (get(memberDocPath(orgId, request.auth.uid)).data.role == 'admin' ||
-            request.auth.token.admin == true))
+            ('admin' in request.auth.token && request.auth.token.admin == true)))
       );
     }
 
@@ -110,12 +112,20 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'activeOrgId', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'activeOrgId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'activeOrgId',
+          'orgId', 'orgName', 'role', 'permissions',
+          'createdAt', 'updatedAt'
+        ]) &&
         data.uid == userId &&
         isValidId(data.uid) &&
         isBoundedString(data.email, 254) &&
         isBoundedString(data.displayName, 120) &&
         isValidId(data.activeOrgId) &&
+        (!('orgId' in data) || isValidId(data.orgId)) &&
+        (!('orgName' in data) || isBoundedString(data.orgName, 120)) &&
+        (!('role' in data) || (data.role is string && data.role in ['admin', 'staff'])) &&
+        (!('permissions' in data) || isValidPermissionsMap(data.permissions)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -366,16 +376,36 @@ service cloud.firestore {
         isValidId(userId) &&
         request.auth.uid == userId &&
         isValidUserProfile(incoming(), userId) &&
+        (
+          !('role' in incoming()) ||
+          incoming().role != 'admin' ||
+          isBootstrapAdmin() ||
+          (existsAfter(memberDocPath(incoming().activeOrgId, userId)) &&
+            getAfter(memberDocPath(incoming().activeOrgId, userId)).data.role == 'admin')
+        ) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() &&
         isValidId(userId) &&
         request.auth.uid == userId &&
         isValidUserProfile(incoming(), userId) &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().uid == existing().uid &&
+        (
+          !('role' in incoming()) ||
+          incoming().role != 'admin' ||
+          isBootstrapAdmin() ||
+          isOrgAdmin(incoming().activeOrgId) ||
+          (existsAfter(memberDocPath(incoming().activeOrgId, userId)) &&
+            getAfter(memberDocPath(incoming().activeOrgId, userId)).data.role == 'admin')
+        ) &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
+        (!('uid' in existing()) || incoming().uid == existing().uid) &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'activeOrgId', 'updatedAt']);
+        (
+          isBootstrapAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'email', 'activeOrgId', 'orgId', 'orgName', 'role', 'permissions', 'updatedAt'
+          ])
+        );
       allow delete: if false;
     }
 
@@ -383,12 +413,12 @@ service cloud.firestore {
     // 2. Shared Organization Invites (/orgInvites/{inviteId})
     // -------------------------------------------------------------------------
     match /orgInvites/{inviteId} {
-      allow get: if isVerifiedUser() && isValidId(inviteId) && (
-        existing().email == request.auth.token.email ||
-        isOrgMember(existing().orgId)
-      );
+      // Allow single-document lookup by exact invite ID so invited recipients
+      // can validate their link on AuthScreen before signing up. Collection
+      // listing remains strictly restricted to the inviter or invited email.
+      allow get: if isValidId(inviteId);
       allow list: if isVerifiedUser() && (
-        existing().email == request.auth.token.email ||
+        (request.auth.token.email is string && existing().email.lower() == request.auth.token.email.lower()) ||
         existing().invitedBy == request.auth.uid
       );
       allow create: if isVerifiedUser() &&
@@ -410,7 +440,8 @@ service cloud.firestore {
           // Action: Invited user accepts invite atomically with member creation
           (
             existing().status == 'pending' &&
-            existing().email == request.auth.token.email &&
+            request.auth.token.email is string &&
+            existing().email.lower() == request.auth.token.email.lower() &&
             incoming().status == 'accepted' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
             existsAfter(memberDocPath(existing().orgId, request.auth.uid))
@@ -430,7 +461,7 @@ service cloud.firestore {
     // 3. Organizations (/organizations/{orgId}) & Subcollections
     // -------------------------------------------------------------------------
     match /organizations/{orgId} {
-      allow get: if isVerifiedUser() && isValidId(orgId) && isOrgMember(orgId);
+      allow get: if isVerifiedUser() && isValidId(orgId) && (isOrgMember(orgId) || isBootstrapAdmin());
       allow list: if false;
       allow create: if isVerifiedUser() &&
         isValidId(orgId) &&
@@ -456,31 +487,34 @@ service cloud.firestore {
 
       // 3a. Organization Members (/organizations/{orgId}/members/{memberUid})
       match /members/{memberUid} {
-        allow get: if isVerifiedUser() && isValidId(orgId) && isValidId(memberUid) && isOrgMember(orgId);
-        allow list: if isVerifiedUser() && isValidId(orgId) && isOrgMember(orgId) && existing().orgId == orgId;
+        allow get: if isVerifiedUser() && isValidId(orgId) && isValidId(memberUid) && (isOrgMember(orgId) || isBootstrapAdmin());
+        allow list: if isVerifiedUser() && isValidId(orgId) && (isOrgMember(orgId) || isBootstrapAdmin()) && existing().orgId == orgId;
         allow create: if isVerifiedUser() &&
           isValidId(orgId) &&
           isValidId(memberUid) &&
           isValidOrgMember(incoming(), orgId, memberUid) &&
           incoming().joinedAt == request.time && (
+            // Action: Org admin (or bootstrap admin) adding a member directly
+            (
+              isOrgAdmin(orgId)
+            ) ||
             // Action: Org founder bootstrapping initial admin membership atomically
             (
               memberUid == request.auth.uid &&
               incoming().role == 'admin' &&
               incoming().inviteId == '' &&
+              existsAfter(/databases/$(database)/documents/organizations/$(orgId)) &&
+              'ownerId' in getAfter(/databases/$(database)/documents/organizations/$(orgId)).data &&
               getAfter(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid
-            ) ||
-            // Action: Org admin adding a member directly
-            (
-              isOrgAdmin(orgId)
             ) ||
             // Action: Invited teammate joining atomically by accepting their verified invite
             (
               memberUid == request.auth.uid &&
-              incoming().email == request.auth.token.email &&
+              request.auth.token.email is string &&
+              incoming().email.lower() == request.auth.token.email.lower() &&
               isValidId(incoming().inviteId) &&
               get(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data.orgId == orgId &&
-              get(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data.email == request.auth.token.email &&
+              get(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data.email.lower() == request.auth.token.email.lower() &&
               get(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data.status == 'pending' &&
               incoming().role == get(/databases/$(database)/documents/orgInvites/$(incoming().inviteId)).data.role &&
               (
@@ -494,14 +528,17 @@ service cloud.firestore {
           isValidId(orgId) &&
           isValidId(memberUid) &&
           isValidOrgMember(incoming(), orgId, memberUid) &&
-          incoming().uid == existing().uid &&
-          incoming().orgId == existing().orgId &&
-          incoming().inviteId == existing().inviteId &&
-          incoming().joinedAt == existing().joinedAt && (
-            // Tier 1: Org admin updating member role and granular permissions
+          (!('uid' in existing()) || incoming().uid == existing().uid) &&
+          (!('orgId' in existing()) || incoming().orgId == existing().orgId) &&
+          (!('inviteId' in existing()) || !(existing().inviteId is string) || incoming().inviteId == existing().inviteId) &&
+          (!('joinedAt' in existing()) || !(existing().joinedAt is timestamp) || incoming().joinedAt == existing().joinedAt) && (
+            // Tier 1: Org admin updating member role/permissions (or bootstrap admin normalizing legacy schema)
             (
               isOrgAdmin(orgId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['role', 'permissions', 'displayName'])
+              (
+                isBootstrapAdmin() ||
+                incoming().diff(existing()).affectedKeys().hasOnly(['role', 'permissions', 'displayName'])
+              )
             ) ||
             // Tier 2: Member updating own display name only (cannot escalate role or permissions)
             (

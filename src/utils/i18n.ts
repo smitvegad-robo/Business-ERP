@@ -17,11 +17,16 @@ export const LANGUAGE_OPTIONS: readonly LanguageOption[] = [
 const EN_STRINGS = {
   // Auth
   'auth.signInSubtitle': 'Sign in to your account',
+  'auth.signUpSubtitle': 'Create your workspace account',
   'auth.email': 'Email',
   'auth.password': 'Password',
   'auth.passwordPlaceholder': 'Enter your password',
   'auth.signIn': 'Sign In',
   'auth.signingIn': 'Signing in...',
+  'auth.signUp': 'Create Account',
+  'auth.creatingAccount': 'Creating account...',
+  'auth.switchToSignUp': 'New here? Create an account',
+  'auth.switchToSignIn': 'Already have an account? Sign in',
   'auth.connecting': 'Connecting to your workspace...',
 
   // Sidebar & Navigation
@@ -336,11 +341,16 @@ export type TranslationKey = keyof typeof EN_STRINGS;
 const HI_STRINGS: Record<TranslationKey, string> = {
   // Auth
   'auth.signInSubtitle': 'अपने खाते में साइन इन करें',
+  'auth.signUpSubtitle': 'अपना वर्कस्पेस खाता बनाएं',
   'auth.email': 'ईमेल',
   'auth.password': 'पासवर्ड',
   'auth.passwordPlaceholder': 'अपना पासवर्ड दर्ज करें',
   'auth.signIn': 'साइन इन करें',
   'auth.signingIn': 'साइन इन हो रहा है...',
+  'auth.signUp': 'खाता बनाएं',
+  'auth.creatingAccount': 'खाता बनाया जा रहा है...',
+  'auth.switchToSignUp': 'नए उपयोगकर्ता हैं? खाता बनाएं',
+  'auth.switchToSignIn': 'पहले से खाता है? साइन इन करें',
   'auth.connecting': 'वर्कस्पेस से जुड़ रहा है...',
 
   // Sidebar & Navigation
@@ -653,11 +663,16 @@ const HI_STRINGS: Record<TranslationKey, string> = {
 const GU_STRINGS: Record<TranslationKey, string> = {
   // Auth
   'auth.signInSubtitle': 'તમારા એકાઉન્ટમાં સાઇન ઇન કરો',
+  'auth.signUpSubtitle': 'તમારું વર્કસ્પેસ એકાઉન્ટ બનાવો',
   'auth.email': 'ઈમેલ',
   'auth.password': 'પાસવર્ડ',
   'auth.passwordPlaceholder': 'તમારો પાસવર્ડ દાખલ કરો',
   'auth.signIn': 'સાઇન ઇન કરો',
   'auth.signingIn': 'સાઇન ઇન થઈ રહ્યું છે...',
+  'auth.signUp': 'એકાઉન્ટ બનાવો',
+  'auth.creatingAccount': 'એકાઉન્ટ બની રહ્યું છે...',
+  'auth.switchToSignUp': 'નવા વપરાશકર્તા છો? એકાઉન્ટ બનાવો',
+  'auth.switchToSignIn': 'પહેલેથી જ એકાઉન્ટ છે? સાઇન ઇન કરો',
   'auth.connecting': 'વર્કસ્પેસ સાથે જોડાઈ રહ્યું છે...',
 
   // Sidebar & Navigation

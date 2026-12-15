@@ -1,45 +1,79 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Building2, Eye, EyeOff, Lock, Mail } from 'lucide-react';
-import { useErp } from '../context/ErpContext';
 import {
-  getLoginLockoutRemainingMs,
-  MAX_FAILED_LOGIN_ATTEMPTS,
-  readLoginRateLimit,
-} from '../utils/security';
+  AlertTriangle,
+  ArrowRight,
+  Building2,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  Mail,
+  UserCheck,
+} from 'lucide-react';
+import { useErp } from '../context/ErpContext';
+import { formatInviteBannerMessage } from '../utils/inviteLinks';
+import { clearLoginRateLimit } from '../utils/security';
 
 export function AuthScreen() {
-  const { signInWithEmail, t, isBusy, authError, clearAuthError } = useErp();
+  const {
+    signInWithEmail,
+    signUpWithEmail,
+    t,
+    isBusy,
+    authError,
+    clearAuthError,
+    activeInvite,
+    clearActiveInvite,
+  } = useErp();
 
-  const [email, setEmail] = useState('');
+  const isInviteActive = activeInvite.status === 'valid' && Boolean(activeInvite.invite);
+  const invitedEmail = activeInvite.invite?.email || '';
+
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>(() =>
+    isInviteActive ? 'signup' : 'signin'
+  );
+  const [email, setEmail] = useState(() => invitedEmail);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [lockoutSeconds, setLockoutSeconds] = useState<number>(() =>
-    Math.ceil(getLoginLockoutRemainingMs() / 1000)
-  );
-  const [failedAttempts, setFailedAttempts] = useState<number>(() => readLoginRateLimit().failedAttempts);
 
+  // Clear any previously stored login lockout keys from localStorage and sessionStorage
   useEffect(() => {
-    const syncRateState = () => {
-      const state = readLoginRateLimit();
-      setFailedAttempts(state.failedAttempts);
-      setLockoutSeconds(Math.ceil(getLoginLockoutRemainingMs() / 1000));
-    };
-    syncRateState();
-    const timer = window.setInterval(syncRateState, 1000);
-    return () => window.clearInterval(timer);
-  }, [authError, isBusy]);
+    clearLoginRateLimit();
+  }, []);
 
-  const isLockedOut = lockoutSeconds > 0;
-  const attemptsRemaining = Math.max(0, MAX_FAILED_LOGIN_ATTEMPTS - failedAttempts);
+  // Auto-switch to Create Account and pre-fill/lock email when a valid pending invite is loaded
+  useEffect(() => {
+    if (activeInvite.status === 'valid' && activeInvite.invite) {
+      setAuthMode('signup');
+      setEmail(activeInvite.invite.email);
+    }
+  }, [activeInvite.status, activeInvite.invite]);
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isLockedOut || isBusy) return;
-    await signInWithEmail(email, password);
+    if (isBusy) return;
+    const effectiveEmail = isInviteActive ? invitedEmail : email;
+    if (authMode === 'signup') {
+      await signUpWithEmail(effectiveEmail, password);
+    } else {
+      await signInWithEmail(effectiveEmail, password);
+    }
     setPassword('');
-    const nextState = readLoginRateLimit();
-    setFailedAttempts(nextState.failedAttempts);
-    setLockoutSeconds(Math.ceil(getLoginLockoutRemainingMs() / 1000));
+  };
+
+  const toggleAuthMode = () => {
+    if (isInviteActive) return;
+    setAuthMode((prev) => (prev === 'signin' ? 'signup' : 'signin'));
+    setPassword('');
+    if (authError) clearAuthError();
+  };
+
+  const handleDismissInvite = () => {
+    clearActiveInvite();
+    setEmail('');
+    setPassword('');
+    setAuthMode('signin');
+    if (authError) clearAuthError();
   };
 
   return (
@@ -53,41 +87,79 @@ export function AuthScreen() {
             Priya Electricals
           </h1>
           <p className="text-sm text-slate-500">
-            {t('auth.signInSubtitle')}
+            {authMode === 'signup' ? t('auth.signUpSubtitle') : t('auth.signInSubtitle')}
           </p>
         </div>
 
-        {isLockedOut && (
+        {activeInvite.status === 'loading' && (
           <div
-            role="alert"
-            data-testid="login-lockout-banner"
-            className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs font-medium text-amber-900"
+            role="status"
+            data-testid="invite-loading-banner"
+            className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 flex items-center gap-2"
           >
-            Too many failed attempts. Try again in{' '}
-            <span className="font-mono tabular-nums font-semibold">{lockoutSeconds}s</span>.
+            <Loader2 className="w-4 h-4 animate-spin text-blue-700 shrink-0" aria-hidden="true" />
+            <span>Verifying your invitation link...</span>
           </div>
         )}
 
-        {authError && !isLockedOut && (
+        {isInviteActive && activeInvite.invite && (
+          <div
+            role="status"
+            data-testid="invite-welcome-banner"
+            className="p-3.5 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-950 space-y-1.5"
+          >
+            <div className="flex items-start gap-2">
+              <UserCheck className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <p className="font-medium leading-relaxed break-words">
+                {formatInviteBannerMessage(activeInvite.invite)}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {activeInvite.status === 'invalid' && activeInvite.errorMessage && (
+          <div
+            role="alert"
+            data-testid="invite-invalid-banner"
+            className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2 break-words"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <p className="font-medium leading-relaxed">{activeInvite.errorMessage}</p>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissInvite}
+              className="text-xs font-semibold text-amber-900 underline hover:text-amber-950"
+            >
+              Dismiss and sign in normally
+            </button>
+          </div>
+        )}
+
+        {authError && (
           <div
             role="alert"
             data-testid="auth-error-alert"
-            className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700 space-y-1"
+            className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700 space-y-1 break-words"
           >
-            <p>{authError}</p>
-            {failedAttempts >= 2 && attemptsRemaining > 0 && (
-              <p className="text-red-600/90">
-                {attemptsRemaining} attempt{attemptsRemaining === 1 ? '' : 's'} remaining before temporary cooldown.
-              </p>
-            )}
+            <p className="break-words">{authError}</p>
           </div>
         )}
 
         <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-4" noValidate>
           <div>
-            <label htmlFor="auth-email" className="block text-xs font-medium text-slate-700 mb-1.5">
-              {t('auth.email')}
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label htmlFor="auth-email" className="block text-xs font-medium text-slate-700">
+                {t('auth.email')}
+              </label>
+              {isInviteActive && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700">
+                  <Lock className="w-3 h-3" aria-hidden="true" />
+                  <span>Locked to invite</span>
+                </span>
+              )}
+            </div>
             <div className="relative">
               <Mail
                 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -99,14 +171,21 @@ export function AuthScreen() {
                 autoComplete="username"
                 maxLength={254}
                 required
-                disabled={isBusy || isLockedOut}
-                value={email}
+                readOnly={isInviteActive}
+                aria-readonly={isInviteActive}
+                disabled={isBusy || activeInvite.status === 'loading'}
+                value={isInviteActive ? invitedEmail : email}
                 onChange={(e) => {
+                  if (isInviteActive) return;
                   setEmail(e.target.value);
                   if (authError) clearAuthError();
                 }}
                 placeholder="name@company.com"
-                className="w-full pl-9 pr-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
+                className={`w-full pl-9 pr-3 py-2.5 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50 ${
+                  isInviteActive
+                    ? 'bg-slate-100 border-slate-300 text-slate-700 cursor-not-allowed'
+                    : 'bg-white border-slate-300'
+                }`}
               />
             </div>
           </div>
@@ -123,10 +202,10 @@ export function AuthScreen() {
               <input
                 id="auth-password"
                 type={showPassword ? 'text' : 'password'}
-                autoComplete="current-password"
+                autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
                 maxLength={128}
                 required
-                disabled={isBusy || isLockedOut}
+                disabled={isBusy || activeInvite.status === 'loading'}
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value);
@@ -152,20 +231,48 @@ export function AuthScreen() {
 
           <button
             type="submit"
-            disabled={isBusy || isLockedOut}
+            disabled={isBusy || activeInvite.status === 'loading'}
             data-testid="email-signin-btn"
             className="w-full py-2.5 px-4 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap mt-2"
           >
             <span>
-              {isLockedOut
-                ? `Try Again in ${lockoutSeconds}s`
-                : isBusy
-                  ? t('auth.signingIn')
+              {isBusy
+                ? authMode === 'signup'
+                  ? t('auth.creatingAccount')
+                  : t('auth.signingIn')
+                : authMode === 'signup'
+                  ? isInviteActive
+                    ? 'Activate Account'
+                    : t('auth.signUp')
                   : t('auth.signIn')}
             </span>
-            {!isLockedOut && <ArrowRight className="w-4 h-4" aria-hidden="true" />}
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
           </button>
         </form>
+
+        <div className="pt-2 border-t border-slate-100 text-center">
+          {isInviteActive ? (
+            <button
+              type="button"
+              disabled={isBusy}
+              data-testid="clear-invite-btn"
+              onClick={handleDismissInvite}
+              className="text-xs font-medium text-slate-500 hover:text-slate-800 hover:underline disabled:opacity-50"
+            >
+              Not {invitedEmail}? Sign in with another account
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={isBusy}
+              data-testid="toggle-auth-mode-btn"
+              onClick={toggleAuthMode}
+              className="text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline disabled:opacity-50"
+            >
+              {authMode === 'signup' ? t('auth.switchToSignIn') : t('auth.switchToSignUp')}
+            </button>
+          )}
+        </div>
       </div>
     </main>
   );

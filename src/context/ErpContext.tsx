@@ -1,8 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut as fbSignOut,
   type User,
 } from 'firebase/auth';
@@ -22,7 +22,13 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isFirebaseConfigured,
+  OperationType,
+} from '../lib/firebase';
 import type {
   Bill,
   BillLineItem,
@@ -78,10 +84,7 @@ import {
 import {
   clearLoginRateLimit,
   type ErpBackupSnapshot,
-  getLoginLockoutRemainingMs,
-  LOGIN_RATE_LIMIT_STORAGE_KEY,
-  mapAuthErrorToGenericMessage,
-  recordFailedLoginAttempt,
+  formatFirebaseAuthError,
   sanitizeMultilineText,
   sanitizeText,
 } from '../utils/security';
@@ -110,6 +113,23 @@ import {
   clearInMemoryTranslationCache,
   prefetchDynamicTranslations,
 } from '../utils/dynamicTranslator';
+import {
+  buildAdminMemberPayload,
+  buildBootstrapAdminUserPayload,
+  buildPrimaryOrganizationPayload,
+  formatWorkspaceBootstrapError,
+  isBootstrapAdminEmail,
+  planPrimaryAdminBootstrap,
+  PRIMARY_ORG_ID,
+  PRIMARY_ORG_NAME,
+} from '../utils/workspaceBootstrap';
+import {
+  type ActiveInviteState,
+  buildInvitedUserProfilePayload,
+  formatInviteRoleLabel,
+  generateStrongInviteId,
+  parseInviteIdFromSearch,
+} from '../utils/inviteLinks';
 
 function purgeClientErpStorage(): void {
   clearInMemoryTranslationCache();
@@ -141,7 +161,7 @@ function purgeClientErpStorage(): void {
       const keysToRemove: string[] = [];
       for (let i = 0; i < window.sessionStorage.length; i += 1) {
         const k = window.sessionStorage.key(i);
-        if (k && k !== LOGIN_RATE_LIMIT_STORAGE_KEY && (k.startsWith('priya_erp_') || k.startsWith('meridian_erp_'))) {
+        if (k && (k.startsWith('priya_erp_') || k.startsWith('meridian_erp_'))) {
           keysToRemove.push(k);
         }
       }
@@ -270,11 +290,13 @@ interface ErpContextValue {
   currentUserPermissions: UserPermissions;
   isBusy: boolean;
   authError: string | null;
+  activeInvite: ActiveInviteState;
+  clearActiveInvite: () => void;
   toastMessage: string | null;
   clearToast: () => void;
   clearAuthError: () => void;
   signInWithEmail: (email: string, password: string) => Promise<void>;
-  signInWithGoogle: () => Promise<void>;
+  signUpWithEmail: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   createBill: (payload: CreateBillPayload) => Promise<Bill>;
   updateBill: (existingBill: Bill, payload: CreateBillPayload) => Promise<Bill>;
@@ -298,7 +320,7 @@ interface ErpContextValue {
   adjustInventoryStock: (item: InventoryItem, delta: number) => Promise<void>;
   deleteInventoryItem: (itemId: string) => Promise<void>;
   updateOrganization: (patch: Partial<Organization>) => Promise<void>;
-  inviteMember: (email: string, role: UserRole, permissions?: UserPermissions) => Promise<void>;
+  inviteMember: (email: string, role: UserRole, permissions?: UserPermissions) => Promise<OrgInvite | null>;
   updateMemberPermissions: (memberUid: string, role: UserRole, permissions: UserPermissions) => Promise<void>;
   revokeInvite: (invite: OrgInvite) => Promise<void>;
   acceptInvite: (invite: OrgInvite) => Promise<void>;
@@ -326,6 +348,13 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const [isBusy, setIsBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [activeInvite, setActiveInvite] = useState<ActiveInviteState>(() => {
+    const urlInviteId =
+      typeof window !== 'undefined' ? parseInviteIdFromSearch(window.location.search) : null;
+    return urlInviteId
+      ? { status: 'loading', inviteId: urlInviteId, invite: null, errorMessage: null }
+      : { status: 'idle', inviteId: null, invite: null, errorMessage: null };
+  });
 
   const setTheme = useCallback((pref: ThemePreference) => {
     setThemeState(pref);
@@ -424,6 +453,103 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
   }, []);
 
+  const stripInviteQueryParam = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('invite')) {
+        url.searchParams.delete('invite');
+        const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+        window.history.replaceState({}, document.title, nextUrl || '/');
+      }
+    } catch {
+      // Ignore history API restrictions
+    }
+  }, []);
+
+  const clearActiveInvite = useCallback(() => {
+    stripInviteQueryParam();
+    setActiveInvite({ status: 'idle', inviteId: null, invite: null, errorMessage: null });
+  }, [stripInviteQueryParam]);
+
+  // Auto-detect ?invite=<inviteId> on page load so AuthScreen can validate and pre-fill registration
+  useEffect(() => {
+    const inviteId = activeInvite.inviteId;
+    if (!inviteId || activeInvite.status !== 'loading') return;
+    let cancelled = false;
+
+    const loadInvite = async () => {
+      try {
+        const snap = await getDoc(doc(db, 'orgInvites', inviteId));
+        if (cancelled) return;
+        if (!snap.exists()) {
+          setActiveInvite({
+            status: 'invalid',
+            inviteId,
+            invite: null,
+            errorMessage: 'This invitation link is invalid or no longer exists. Ask your administrator for a new link.',
+          });
+          return;
+        }
+        const d = snap.data();
+        const status = (d.status || 'pending') as 'pending' | 'accepted' | 'revoked';
+        if (status === 'accepted') {
+          setActiveInvite({
+            status: 'invalid',
+            inviteId,
+            invite: null,
+            errorMessage: 'This invitation has already been accepted. Sign in below with your account.',
+          });
+          return;
+        }
+        if (status !== 'pending') {
+          setActiveInvite({
+            status: 'invalid',
+            inviteId,
+            invite: null,
+            errorMessage: 'This invitation link has been revoked. Contact your administrator for a new invite.',
+          });
+          return;
+        }
+
+        const parsedInvite: OrgInvite = {
+          id: snap.id,
+          orgId: String(d.orgId || ''),
+          orgName: String(d.orgName || PRIMARY_ORG_NAME),
+          email: String(d.email || '').trim().toLowerCase(),
+          role: (d.role === 'admin' ? 'admin' : 'staff') as UserRole,
+          permissions:
+            d.permissions && typeof d.permissions === 'object'
+              ? normalizePermissions(d.permissions as Partial<UserPermissions>)
+              : undefined,
+          status: 'pending',
+          invitedBy: String(d.invitedBy || ''),
+          createdAt: tsToIso(d.createdAt),
+          updatedAt: tsToIso(d.updatedAt),
+        };
+        setActiveInvite({
+          status: 'valid',
+          inviteId,
+          invite: parsedInvite,
+          errorMessage: null,
+        });
+      } catch (err) {
+        if (cancelled) return;
+        setActiveInvite({
+          status: 'invalid',
+          inviteId,
+          invite: null,
+          errorMessage: formatWorkspaceBootstrapError(err),
+        });
+      }
+    };
+
+    void loadInvite();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeInvite.inviteId, activeInvite.status]);
+
   const clearAllCachedErpState = useCallback(() => {
     setUser(null);
     setActiveOrgId(null);
@@ -454,20 +580,291 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
 
     const userRef = doc(db, 'users', uid);
     let orgIdToUse: string | null = null;
+    let userSnapExists = false;
+    let userActiveOrgId = '';
+    let existingUserCreatedAt: Timestamp | null = null;
 
     try {
       const userSnap = await getDoc(userRef);
       if (userSnap.exists()) {
+        userSnapExists = true;
         const data = userSnap.data();
-        if (typeof data.activeOrgId === 'string' && SCHEMA_LIMITS.idPattern.test(data.activeOrgId)) {
-          orgIdToUse = data.activeOrgId;
+        if (data.createdAt instanceof Timestamp) {
+          existingUserCreatedAt = data.createdAt;
+        }
+        const resolvedOrgId =
+          typeof data.activeOrgId === 'string' && SCHEMA_LIMITS.idPattern.test(data.activeOrgId)
+            ? data.activeOrgId
+            : typeof data.orgId === 'string' && SCHEMA_LIMITS.idPattern.test(data.orgId)
+              ? data.orgId
+              : '';
+        if (resolvedOrgId) {
+          userActiveOrgId = resolvedOrgId;
+          orgIdToUse = resolvedOrgId;
         }
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, `users/${uid}`);
     }
 
-    // Check if user has a pending invite before creating a brand-new org
+    // Primary owner bootstrap: automatically ensure smitkvegad@gmail.com has users/{uid}
+    // (with orgId: org_mxlya76b_i5nlao, orgName: Priya Electricals, role: admin, full permissions),
+    // organizations/org_mxlya76b_i5nlao, and admin membership in Firestore.
+    if (isBootstrapAdminEmail(email)) {
+      const orgRef = doc(db, 'organizations', PRIMARY_ORG_ID);
+      const memberRef = doc(db, 'organizations', PRIMARY_ORG_ID, 'members', uid);
+
+      let memberExists = false;
+      let memberRole: string | undefined;
+      let memberPermissions: unknown;
+      let existingMemberJoinedAt: Timestamp | null = null;
+      let existingMemberInviteId = '';
+      let orgExists = false;
+
+      try {
+        const memberSnap = await getDoc(memberRef);
+        if (memberSnap.exists()) {
+          memberExists = true;
+          const mData = memberSnap.data();
+          memberRole = typeof mData.role === 'string' ? mData.role : undefined;
+          memberPermissions = mData.permissions;
+          if (mData.joinedAt instanceof Timestamp) {
+            existingMemberJoinedAt = mData.joinedAt;
+          }
+          if (typeof mData.inviteId === 'string') {
+            existingMemberInviteId = mData.inviteId.slice(0, 128);
+          }
+        }
+      } catch (err) {
+        const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+        if (code !== 'permission-denied') {
+          handleFirestoreError(err, OperationType.GET, `organizations/${PRIMARY_ORG_ID}/members/${uid}`);
+        }
+        // If member read was denied before membership exists, create admin member doc first so subsequent org read succeeds.
+        try {
+          await setDoc(memberRef, {
+            ...buildAdminMemberPayload({ uid, orgId: PRIMARY_ORG_ID, email, displayName }),
+            joinedAt: serverTimestamp(),
+          });
+          memberExists = true;
+          memberRole = 'admin';
+          memberPermissions = { ...FULL_ADMIN_PERMISSIONS };
+        } catch (createMemberErr) {
+          handleFirestoreError(
+            createMemberErr,
+            OperationType.CREATE,
+            `organizations/${PRIMARY_ORG_ID}/members/${uid}`
+          );
+        }
+      }
+
+      try {
+        const orgSnap = await getDoc(orgRef);
+        orgExists = orgSnap.exists();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, `organizations/${PRIMARY_ORG_ID}`);
+      }
+
+      const plan = planPrimaryAdminBootstrap({
+        orgExists,
+        memberExists,
+        memberRole,
+        memberPermissions,
+        userExists: userSnapExists,
+        userActiveOrgId,
+      });
+
+      if (plan.createOrg || plan.createMember || plan.upgradeMemberToFullAdmin) {
+        const orgMemberPath = plan.createOrg
+          ? `organizations/${PRIMARY_ORG_ID}`
+          : `organizations/${PRIMARY_ORG_ID}/members/${uid}`;
+        try {
+          const batch = writeBatch(db);
+          if (plan.createOrg) {
+            batch.set(orgRef, {
+              ...buildPrimaryOrganizationPayload(uid),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          if (plan.createMember) {
+            batch.set(memberRef, {
+              ...buildAdminMemberPayload({ uid, orgId: PRIMARY_ORG_ID, email, displayName }),
+              joinedAt: serverTimestamp(),
+            });
+          } else if (plan.upgradeMemberToFullAdmin) {
+            batch.set(memberRef, {
+              ...buildAdminMemberPayload({ uid, orgId: PRIMARY_ORG_ID, email, displayName }),
+              inviteId: existingMemberInviteId,
+              joinedAt: existingMemberJoinedAt || serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, orgMemberPath);
+        }
+      }
+
+      if (plan.createUser || plan.updateUserActiveOrg) {
+        const writeAdminUserProfile = async (includeExtendedUserFields: boolean) => {
+          const createdAtValue = plan.createUser
+            ? serverTimestamp()
+            : existingUserCreatedAt || serverTimestamp();
+          const userPayload = includeExtendedUserFields
+            ? {
+                ...buildBootstrapAdminUserPayload({ uid, email, displayName }),
+                createdAt: createdAtValue,
+                updatedAt: serverTimestamp(),
+              }
+            : {
+                uid,
+                email,
+                displayName,
+                activeOrgId: PRIMARY_ORG_ID,
+                createdAt: createdAtValue,
+                updatedAt: serverTimestamp(),
+              };
+          await setDoc(userRef, userPayload);
+        };
+
+        try {
+          await writeAdminUserProfile(true);
+        } catch (error) {
+          const code =
+            typeof error === 'object' && error !== null && 'code' in error
+              ? String((error as { code?: unknown }).code || '')
+              : '';
+          if (code === 'permission-denied') {
+            try {
+              await writeAdminUserProfile(false);
+            } catch (fallbackError) {
+              handleFirestoreError(fallbackError, OperationType.WRITE, `users/${uid}`);
+            }
+          } else {
+            handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+          }
+        }
+      }
+
+      orgIdToUse = PRIMARY_ORG_ID;
+    }
+
+    const acceptPendingInviteAtomically = async (
+      inviteDoc: {
+        id: string;
+        orgId: string;
+        orgName: string;
+        role: UserRole;
+        permissions?: UserPermissions;
+        hasPermissionsField: boolean;
+      },
+      hasExistingUserDoc: boolean
+    ): Promise<string> => {
+      const targetOrgId = inviteDoc.orgId;
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'orgInvites', inviteDoc.id), {
+        status: 'accepted',
+        updatedAt: serverTimestamp(),
+      });
+      const memberPayload: Record<string, unknown> = {
+        uid,
+        orgId: targetOrgId,
+        email,
+        displayName,
+        role: inviteDoc.role,
+        inviteId: inviteDoc.id,
+        joinedAt: serverTimestamp(),
+      };
+      if (inviteDoc.hasPermissionsField && inviteDoc.permissions) {
+        memberPayload.permissions = inviteDoc.permissions;
+      }
+      batch.set(doc(db, 'organizations', targetOrgId, 'members', uid), memberPayload);
+
+      const invitedUserProfile = buildInvitedUserProfilePayload({
+        uid,
+        email,
+        displayName,
+        invite: {
+          orgId: targetOrgId,
+          orgName: inviteDoc.orgName,
+          role: inviteDoc.role,
+          permissions: inviteDoc.permissions,
+        },
+      });
+
+      if (hasExistingUserDoc) {
+        batch.update(userRef, {
+          email,
+          displayName,
+          activeOrgId: invitedUserProfile.activeOrgId,
+          orgId: invitedUserProfile.orgId,
+          orgName: invitedUserProfile.orgName,
+          role: invitedUserProfile.role,
+          permissions: invitedUserProfile.permissions,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(userRef, {
+          ...invitedUserProfile,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      return targetOrgId;
+    };
+
+    // Priority 1: Direct ?invite=<inviteId> link opened by the newly registered or signed-in user
+    const urlInviteId =
+      typeof window !== 'undefined' ? parseInviteIdFromSearch(window.location.search) : null;
+    if (urlInviteId && email) {
+      try {
+        const directInviteSnap = await getDoc(doc(db, 'orgInvites', urlInviteId));
+        if (directInviteSnap.exists()) {
+          const invData = directInviteSnap.data();
+          const invitedEmail = String(invData.email || '').trim().toLowerCase();
+          if (invData.status === 'pending') {
+            if (invitedEmail === email) {
+              const inviteRole: UserRole = invData.role === 'admin' ? 'admin' : 'staff';
+              const hasPermsField = Boolean(invData.permissions && typeof invData.permissions === 'object');
+              const parsedPerms = hasPermsField
+                ? normalizePermissions(invData.permissions as Partial<UserPermissions>)
+                : undefined;
+              const targetOrgName = String(invData.orgName || PRIMARY_ORG_NAME);
+              orgIdToUse = await acceptPendingInviteAtomically(
+                {
+                  id: directInviteSnap.id,
+                  orgId: String(invData.orgId),
+                  orgName: targetOrgName,
+                  role: inviteRole,
+                  permissions: parsedPerms,
+                  hasPermissionsField: hasPermsField,
+                },
+                userSnapExists
+              );
+              userSnapExists = true;
+              stripInviteQueryParam();
+              setActiveInvite({ status: 'idle', inviteId: null, invite: null, errorMessage: null });
+              showToast(`Joined ${targetOrgName} as ${formatInviteRoleLabel(inviteRole, parsedPerms)}.`);
+            } else if (!orgIdToUse) {
+              if (auth) {
+                await fbSignOut(auth);
+              }
+              throw new Error(
+                `This invitation was sent to ${invitedEmail}, but you signed in as ${email}. Please sign up or sign in with ${invitedEmail}.`
+              );
+            }
+          }
+        }
+      } catch (error) {
+        if (error instanceof Error && error.message.includes('This invitation was sent to')) {
+          throw error;
+        }
+        handleFirestoreError(error, OperationType.WRITE, `orgInvites/${urlInviteId}`);
+      }
+    }
+
+    // Priority 2: Check if user has any other pending invite by email before creating a brand-new org
     if (!orgIdToUse && email) {
       try {
         const invitesQuery = query(
@@ -479,36 +876,23 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         const pendingInviteDoc = inviteSnaps.docs.find((d) => d.data().status === 'pending');
         if (pendingInviteDoc) {
           const invData = pendingInviteDoc.data();
-          const targetOrgId = String(invData.orgId);
-          const batch = writeBatch(db);
-          batch.update(doc(db, 'orgInvites', pendingInviteDoc.id), {
-            status: 'accepted',
-            updatedAt: serverTimestamp(),
-          });
           const inviteRole: UserRole = invData.role === 'admin' ? 'admin' : 'staff';
-          const memberPayload: Record<string, unknown> = {
-            uid,
-            orgId: targetOrgId,
-            email,
-            displayName,
-            role: inviteRole,
-            inviteId: pendingInviteDoc.id,
-            joinedAt: serverTimestamp(),
-          };
-          if (invData.permissions && typeof invData.permissions === 'object') {
-            memberPayload.permissions = normalizePermissions(invData.permissions as Partial<UserPermissions>);
-          }
-          batch.set(doc(db, 'organizations', targetOrgId, 'members', uid), memberPayload);
-          batch.set(userRef, {
-            uid,
-            email,
-            displayName,
-            activeOrgId: targetOrgId,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          await batch.commit();
-          orgIdToUse = targetOrgId;
+          const hasPermsField = Boolean(invData.permissions && typeof invData.permissions === 'object');
+          const parsedPerms = hasPermsField
+            ? normalizePermissions(invData.permissions as Partial<UserPermissions>)
+            : undefined;
+          orgIdToUse = await acceptPendingInviteAtomically(
+            {
+              id: pendingInviteDoc.id,
+              orgId: String(invData.orgId),
+              orgName: String(invData.orgName || PRIMARY_ORG_NAME),
+              role: inviteRole,
+              permissions: parsedPerms,
+              hasPermissionsField: hasPermsField,
+            },
+            userSnapExists
+          );
+          userSnapExists = true;
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, 'orgInvites');
@@ -541,12 +925,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
         batch.set(doc(db, 'organizations', newOrgId, 'members', uid), {
-          uid,
-          orgId: newOrgId,
-          email,
-          displayName,
-          role: 'admin',
-          inviteId: '',
+          ...buildAdminMemberPayload({ uid, orgId: newOrgId, email, displayName }),
           joinedAt: serverTimestamp(),
         });
         batch.set(userRef, {
@@ -572,16 +951,23 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     });
     setActiveOrgId(orgIdToUse);
     setMode('firebase');
-  }, []);
+  }, [showToast, stripInviteQueryParam]);
 
   // Auth readiness gate
   useEffect(() => {
+    if (!auth || !isFirebaseConfigured) {
+      clearAllCachedErpState();
+      setAuthError('Firebase Authentication is unavailable.');
+      setMode('signed_out');
+      return;
+    }
+
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
       if (fbUser) {
         setIsBusy(true);
         void bootstrapFirebaseWorkspace(fbUser)
           .catch((err) => {
-            setAuthError(err instanceof Error ? err.message : 'Unable to initialize ERP workspace.');
+            setAuthError(formatWorkspaceBootstrapError(err));
             clearAllCachedErpState();
             setMode('signed_out');
           })
@@ -603,6 +989,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const currentUserRole: UserRole = useMemo(() => {
     if (!user) return 'staff';
     if (currentMember) return currentMember.role === 'admin' ? 'admin' : 'staff';
+    if (isBootstrapAdminEmail(user.email)) return 'admin';
     return 'staff';
   }, [currentMember, user]);
 
@@ -983,10 +1370,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   const signInWithEmail = useCallback(async (rawEmail: string, password: string) => {
-    const remainingMs = getLoginLockoutRemainingMs();
-    if (remainingMs > 0) {
-      const waitSeconds = Math.ceil(remainingMs / 1000);
-      setAuthError(`Too many failed sign-in attempts. Please wait ${waitSeconds}s before trying again.`);
+    if (!auth || !isFirebaseConfigured) {
+      setAuthError('Firebase Authentication is unavailable.');
       return;
     }
 
@@ -1002,41 +1387,56 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       await signInWithEmailAndPassword(auth, email, password);
       clearLoginRateLimit();
     } catch (err) {
-      const nextRate = recordFailedLoginAttempt();
-      const lockoutMs = getLoginLockoutRemainingMs();
-      if (lockoutMs > 0) {
-        const waitSeconds = Math.ceil(lockoutMs / 1000);
-        setAuthError(
-          `Too many failed sign-in attempts (${nextRate.failedAttempts}). Sign-in paused for ${waitSeconds} seconds.`
-        );
-      } else {
-        setAuthError(mapAuthErrorToGenericMessage(err));
-      }
+      setAuthError(formatFirebaseAuthError(err));
       setIsBusy(false);
     }
   }, []);
 
-  const signInWithGoogle = useCallback(async () => {
-    const remainingMs = getLoginLockoutRemainingMs();
-    if (remainingMs > 0) {
-      const waitSeconds = Math.ceil(remainingMs / 1000);
-      setAuthError(`Too many failed sign-in attempts. Please wait ${waitSeconds}s before trying again.`);
+  const signUpWithEmail = useCallback(async (rawEmail: string, password: string) => {
+    if (!auth || !isFirebaseConfigured) {
+      setAuthError('Firebase Authentication is unavailable.');
       return;
     }
+
+    const email = sanitizeText(rawEmail, SCHEMA_LIMITS.emailMax).toLowerCase();
+    if (!email || !password) {
+      setAuthError('Enter both your email address and password to create an account.');
+      return;
+    }
+    if (password.length < 6) {
+      setAuthError('Password must be at least 6 characters long.');
+      return;
+    }
+
     setAuthError(null);
     setIsBusy(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await createUserWithEmailAndPassword(auth, email, password);
       clearLoginRateLimit();
     } catch (err) {
-      setAuthError(mapAuthErrorToGenericMessage(err));
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/email-already-in-use') {
+        try {
+          await signInWithEmailAndPassword(auth, email, password);
+          clearLoginRateLimit();
+          return;
+        } catch (signInErr) {
+          setAuthError(formatFirebaseAuthError(signInErr));
+          setIsBusy(false);
+          return;
+        }
+      }
+      setAuthError(formatFirebaseAuthError(err));
       setIsBusy(false);
     }
   }, []);
 
   const signOut = useCallback(async () => {
     try {
-      if (mode === 'firebase') {
+      if (mode === 'firebase' && auth) {
         await fbSignOut(auth);
       }
     } finally {
@@ -2032,8 +2432,12 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   );
 
   const inviteMember = useCallback(
-    async (rawEmail: string, role: UserRole, customPermissions?: UserPermissions): Promise<void> => {
-      if (!activeOrgId || !organization || !user) return;
+    async (
+      rawEmail: string,
+      role: UserRole,
+      customPermissions?: UserPermissions
+    ): Promise<OrgInvite | null> => {
+      if (!activeOrgId || !organization || !user) return null;
       if (currentUserRole !== 'admin') {
         throw new Error('Only workspace administrators can invite team members.');
       }
@@ -2041,7 +2445,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         throw new Error('Enter a valid teammate email address.');
       }
-      const inviteId = makeSafeId('inv');
+      const inviteId = generateStrongInviteId();
       const resolvedPerms =
         role === 'admin'
           ? { ...FULL_ADMIN_PERMISSIONS }
@@ -2063,7 +2467,14 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        showToast(`Invite created for ${email}. Permissions will apply automatically when they sign in.`);
+        const nowIso = new Date().toISOString();
+        showToast(`Invite link generated for ${email}. Share it via copy or email.`);
+        return {
+          id: inviteId,
+          ...inviteDoc,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
@@ -2137,8 +2548,18 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           memberPayload.permissions = normalizePermissions(invite.permissions);
         }
         batch.set(doc(db, 'organizations', invite.orgId, 'members', user.uid), memberPayload);
+        const invitedProfile = buildInvitedUserProfilePayload({
+          uid: user.uid,
+          email: user.email,
+          displayName: user.displayName,
+          invite,
+        });
         batch.update(doc(db, 'users', user.uid), {
-          activeOrgId: invite.orgId,
+          activeOrgId: invitedProfile.activeOrgId,
+          orgId: invitedProfile.orgId,
+          orgName: invitedProfile.orgName,
+          role: invitedProfile.role,
+          permissions: invitedProfile.permissions,
           updatedAt: serverTimestamp(),
         });
         await batch.commit();
@@ -2293,11 +2714,13 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       currentUserPermissions,
       isBusy,
       authError,
+      activeInvite,
+      clearActiveInvite,
       toastMessage,
       clearToast,
       clearAuthError,
       signInWithEmail,
-      signInWithGoogle,
+      signUpWithEmail,
       signOut,
       createBill,
       updateBill,
@@ -2348,11 +2771,13 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       currentUserPermissions,
       isBusy,
       authError,
+      activeInvite,
+      clearActiveInvite,
       toastMessage,
       clearToast,
       clearAuthError,
       signInWithEmail,
-      signInWithGoogle,
+      signUpWithEmail,
       signOut,
       createBill,
       updateBill,

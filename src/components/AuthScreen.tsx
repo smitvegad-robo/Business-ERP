@@ -11,7 +11,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { formatInviteBannerMessage } from '../utils/inviteLinks';
+import { formatInviteBannerMessage, parseEmailFromSearch } from '../utils/inviteLinks';
 import { clearLoginRateLimit } from '../utils/security';
 
 export function AuthScreen() {
@@ -26,13 +26,18 @@ export function AuthScreen() {
     clearActiveInvite,
   } = useErp();
 
+  const [urlEmail, setUrlEmail] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? parseEmailFromSearch(window.location.search) : null
+  );
+
   const isInviteActive = activeInvite.status === 'valid' && Boolean(activeInvite.invite);
-  const invitedEmail = activeInvite.invite?.email || '';
+  const lockedEmail = isInviteActive ? activeInvite.invite?.email || '' : urlEmail || '';
+  const isEmailLocked = Boolean(lockedEmail);
 
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>(() =>
-    isInviteActive ? 'signup' : 'signin'
+    isInviteActive || activeInvite.status === 'loading' || Boolean(urlEmail) ? 'signup' : 'signin'
   );
-  const [email, setEmail] = useState(() => invitedEmail);
+  const [email, setEmail] = useState(() => lockedEmail);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
@@ -41,18 +46,23 @@ export function AuthScreen() {
     clearLoginRateLimit();
   }, []);
 
-  // Auto-switch to Create Account and pre-fill/lock email when a valid pending invite is loaded
+  // Auto-switch to Create Account and pre-fill/lock email when a valid pending invite or ?email= is detected
   useEffect(() => {
     if (activeInvite.status === 'valid' && activeInvite.invite) {
       setAuthMode('signup');
       setEmail(activeInvite.invite.email);
+    } else if (activeInvite.status === 'invalid' && !urlEmail) {
+      setAuthMode('signin');
+    } else if (urlEmail) {
+      setAuthMode('signup');
+      setEmail(urlEmail);
     }
-  }, [activeInvite.status, activeInvite.invite]);
+  }, [activeInvite.status, activeInvite.invite, urlEmail]);
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isBusy) return;
-    const effectiveEmail = isInviteActive ? invitedEmail : email;
+    const effectiveEmail = isEmailLocked ? lockedEmail : email;
     if (authMode === 'signup') {
       await signUpWithEmail(effectiveEmail, password);
     } else {
@@ -62,7 +72,6 @@ export function AuthScreen() {
   };
 
   const toggleAuthMode = () => {
-    if (isInviteActive) return;
     setAuthMode((prev) => (prev === 'signin' ? 'signup' : 'signin'));
     setPassword('');
     if (authError) clearAuthError();
@@ -70,11 +79,18 @@ export function AuthScreen() {
 
   const handleDismissInvite = () => {
     clearActiveInvite();
+    setUrlEmail(null);
     setEmail('');
     setPassword('');
     setAuthMode('signin');
     if (authError) clearAuthError();
   };
+
+  const inviteBannerText = isInviteActive && activeInvite.invite
+    ? formatInviteBannerMessage(activeInvite.invite)
+    : urlEmail && activeInvite.status !== 'loading' && activeInvite.status !== 'invalid'
+      ? formatInviteBannerMessage({ orgName: 'Priya Electricals', role: 'staff' })
+      : null;
 
   return (
     <main className="min-h-screen bg-slate-50 flex items-center justify-center px-4 py-10">
@@ -86,7 +102,7 @@ export function AuthScreen() {
           <h1 className="font-display text-xl font-bold tracking-tight text-slate-900">
             Priya Electricals
           </h1>
-          <p className="text-sm text-slate-500">
+          <p data-testid="auth-subtitle" className="text-sm text-slate-500">
             {authMode === 'signup' ? t('auth.signUpSubtitle') : t('auth.signInSubtitle')}
           </p>
         </div>
@@ -102,7 +118,7 @@ export function AuthScreen() {
           </div>
         )}
 
-        {isInviteActive && activeInvite.invite && (
+        {inviteBannerText && (
           <div
             role="status"
             data-testid="invite-welcome-banner"
@@ -110,9 +126,7 @@ export function AuthScreen() {
           >
             <div className="flex items-start gap-2">
               <UserCheck className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" aria-hidden="true" />
-              <p className="font-medium leading-relaxed break-words">
-                {formatInviteBannerMessage(activeInvite.invite)}
-              </p>
+              <p className="font-medium leading-relaxed break-words">{inviteBannerText}</p>
             </div>
           </div>
         )}
@@ -153,7 +167,7 @@ export function AuthScreen() {
               <label htmlFor="auth-email" className="block text-xs font-medium text-slate-700">
                 {t('auth.email')}
               </label>
-              {isInviteActive && (
+              {isEmailLocked && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700">
                   <Lock className="w-3 h-3" aria-hidden="true" />
                   <span>Locked to invite</span>
@@ -171,18 +185,18 @@ export function AuthScreen() {
                 autoComplete="username"
                 maxLength={254}
                 required
-                readOnly={isInviteActive}
-                aria-readonly={isInviteActive}
+                readOnly={isEmailLocked}
+                aria-readonly={isEmailLocked}
                 disabled={isBusy || activeInvite.status === 'loading'}
-                value={isInviteActive ? invitedEmail : email}
+                value={isEmailLocked ? lockedEmail : email}
                 onChange={(e) => {
-                  if (isInviteActive) return;
+                  if (isEmailLocked) return;
                   setEmail(e.target.value);
                   if (authError) clearAuthError();
                 }}
                 placeholder="name@company.com"
                 className={`w-full pl-9 pr-3 py-2.5 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50 ${
-                  isInviteActive
+                  isEmailLocked
                     ? 'bg-slate-100 border-slate-300 text-slate-700 cursor-not-allowed'
                     : 'bg-white border-slate-300'
                 }`}
@@ -241,36 +255,36 @@ export function AuthScreen() {
                   ? t('auth.creatingAccount')
                   : t('auth.signingIn')
                 : authMode === 'signup'
-                  ? isInviteActive
-                    ? 'Activate Account'
-                    : t('auth.signUp')
+                  ? t('auth.signUp')
                   : t('auth.signIn')}
             </span>
             <ArrowRight className="w-4 h-4" aria-hidden="true" />
           </button>
         </form>
 
-        <div className="pt-2 border-t border-slate-100 text-center">
-          {isInviteActive ? (
-            <button
-              type="button"
-              disabled={isBusy}
-              data-testid="clear-invite-btn"
-              onClick={handleDismissInvite}
-              className="text-xs font-medium text-slate-500 hover:text-slate-800 hover:underline disabled:opacity-50"
-            >
-              Not {invitedEmail}? Sign in with another account
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={isBusy}
-              data-testid="toggle-auth-mode-btn"
-              onClick={toggleAuthMode}
-              className="text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline disabled:opacity-50"
-            >
-              {authMode === 'signup' ? t('auth.switchToSignIn') : t('auth.switchToSignUp')}
-            </button>
+        <div className="pt-2 border-t border-slate-100 text-center space-y-2">
+          <button
+            type="button"
+            disabled={isBusy}
+            data-testid="toggle-auth-mode-btn"
+            onClick={toggleAuthMode}
+            className="text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline disabled:opacity-50"
+          >
+            {authMode === 'signup' ? t('auth.switchToSignIn') : t('auth.switchToSignUp')}
+          </button>
+
+          {isEmailLocked && (
+            <div>
+              <button
+                type="button"
+                disabled={isBusy}
+                data-testid="clear-invite-btn"
+                onClick={handleDismissInvite}
+                className="text-[11px] font-medium text-slate-500 hover:text-slate-800 hover:underline disabled:opacity-50"
+              >
+                Not {lockedEmail}? Use another account
+              </button>
+            </div>
           )}
         </div>
       </div>

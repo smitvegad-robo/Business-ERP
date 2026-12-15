@@ -457,8 +457,16 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     if (typeof window === 'undefined') return;
     try {
       const url = new URL(window.location.href);
+      let changed = false;
       if (url.searchParams.has('invite')) {
         url.searchParams.delete('invite');
+        changed = true;
+      }
+      if (url.searchParams.has('email')) {
+        url.searchParams.delete('email');
+        changed = true;
+      }
+      if (changed) {
         const nextUrl = `${url.pathname}${url.search}${url.hash}`;
         window.history.replaceState({}, document.title, nextUrl || '/');
       }

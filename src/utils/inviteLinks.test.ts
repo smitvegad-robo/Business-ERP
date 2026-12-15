@@ -8,6 +8,7 @@ import {
   formatInviteBannerMessage,
   formatInviteRoleLabel,
   generateStrongInviteId,
+  parseEmailFromSearch,
   parseInviteIdFromSearch,
   PUBLIC_APP_URL,
   resolveInviteBaseUrl,
@@ -35,6 +36,17 @@ test('parseInviteIdFromSearch extracts valid invite IDs and rejects malformed or
   assert.equal(parseInviteIdFromSearch('?invite=../../etc/passwd'), null);
   assert.equal(parseInviteIdFromSearch('?invite=inv%20with%20spaces'), null);
   assert.equal(parseInviteIdFromSearch(`?invite=${'a'.repeat(129)}`), null);
+});
+
+test('parseEmailFromSearch extracts valid ?email= parameters and rejects malformed values', () => {
+  assert.equal(parseEmailFromSearch('?email=Raju@PriyaElectricals.in'), 'raju@priyaelectricals.in');
+  assert.equal(
+    parseEmailFromSearch('?invite=inv_123&email=tech%40priyaelectricals.in'),
+    'tech@priyaelectricals.in'
+  );
+  assert.equal(parseEmailFromSearch(''), null);
+  assert.equal(parseEmailFromSearch('?email=not-an-email'), null);
+  assert.equal(parseEmailFromSearch('?email=bad%20space@example.com'), null);
 });
 
 test('buildInviteUrl always uses PUBLIC_APP_URL for preview/hosted domains and falls back only on localhost', () => {

@@ -61,6 +61,25 @@ export function parseInviteIdFromSearch(search: string): string | null {
 }
 
 /**
+ * Extracts and validates an optional `?email=<email>` query parameter from a URL search string.
+ */
+export function parseEmailFromSearch(search: string): string | null {
+  if (!search) return null;
+  try {
+    const params = new URLSearchParams(search);
+    const raw = sanitizeText(params.get('email') || '', SCHEMA_LIMITS.emailMax)
+      .trim()
+      .toLowerCase();
+    if (!raw || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) {
+      return null;
+    }
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Always returns the public GitHub Pages base URL (`PUBLIC_APP_URL`) so invite links
  * never point to private AI Studio / Cloud Run preview domains that 403 for staff.
  * Falls back to `origin + pathname` only when running locally on `localhost` / `127.0.0.1`.

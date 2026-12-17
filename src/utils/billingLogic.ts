@@ -461,20 +461,21 @@ export function getCustomerPendingBills(
 export function generateNextBillNumber(prefix: string, existingBills: Pick<Bill, 'billNumber'>[]): string {
   const cleanPrefix = (prefix || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 16);
   const year = new Date().getFullYear();
-  let maxSeq = cleanPrefix ? 1000 : 100;
+  let maxSeq: number | null = null;
   for (const bill of existingBills) {
     const match = bill.billNumber.match(/(\d+)$/);
     if (match) {
       const seq = parseInt(match[1], 10);
-      if (Number.isFinite(seq) && seq > maxSeq) {
+      if (Number.isFinite(seq) && (maxSeq === null || seq > maxSeq)) {
         maxSeq = seq;
       }
     }
   }
+  const nextSeq = maxSeq !== null ? maxSeq + 1 : cleanPrefix ? 1001 : 1;
   if (!cleanPrefix) {
-    return String(maxSeq + 1);
+    return String(nextSeq);
   }
-  return `${cleanPrefix}-${year}-${maxSeq + 1}`;
+  return `${cleanPrefix}-${year}-${nextSeq}`;
 }
 
 export type BillUrgency = 'overdue' | 'due_today' | 'due_soon' | 'upcoming' | 'settled';

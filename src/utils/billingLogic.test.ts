@@ -218,7 +218,10 @@ test('generateNextBillNumber increments highest sequence cleanly and date helper
     { billNumber: 'MRD-2026-1012' },
   ]);
   assert.ok(next.endsWith('-1013'));
+  assert.equal(generateNextBillNumber('', [{ billNumber: '1' }]), '2');
   assert.equal(generateNextBillNumber('', [{ billNumber: '109' }, { billNumber: '112' }]), '113');
+  assert.equal(generateNextBillNumber('', []), '1');
+  assert.equal(generateNextBillNumber('PE', []), `PE-${new Date().getFullYear()}-1001`);
   assert.equal(addDaysToIsoDate('2026-12-10', 15), '2026-12-25');
 });
 

@@ -104,6 +104,77 @@ function ErpWorkspace() {
     }
   }, [mode, user?.uid, activeView, currentUserRole, currentUserPermissions, defaultAllowedView]);
 
+  const hasSubViewOrOverlay =
+    mode === 'firebase' &&
+    (effectiveView !== defaultAllowedView ||
+      Boolean(selectedBillId) ||
+      Boolean(reminderTarget) ||
+      mobileNavOpen);
+
+  // Keep one in-app History entry while away from Overview (or with an open overlay)
+  // so Android/PWA hardware Back triggers popstate instead of closing the app.
+  useEffect(() => {
+    if (!hasSubViewOrOverlay || typeof window === 'undefined') return;
+    if (!window.history.state?.erpInApp) {
+      window.history.pushState({ erpInApp: true }, '', window.location.href);
+    }
+  }, [hasSubViewOrOverlay]);
+
+  useEffect(() => {
+    if (mode !== 'firebase' || typeof window === 'undefined') return;
+
+    const handleBackNavigation = () => {
+      if (mobileNavOpen) {
+        setMobileNavOpen(false);
+        return;
+      }
+      if (reminderTarget) {
+        setReminderTarget(null);
+        return;
+      }
+      if (selectedBillId) {
+        setAutoDownloadBillId(null);
+        setSelectedBillId(null);
+        return;
+      }
+      if (effectiveView !== defaultAllowedView) {
+        setEditingBillId(null);
+        setPreselectedCustomerId(null);
+        setActiveView(defaultAllowedView);
+      }
+    };
+
+    const onPopState = () => {
+      handleBackNavigation();
+    };
+
+    const onCordovaBack = (ev: Event) => {
+      if (
+        mobileNavOpen ||
+        reminderTarget ||
+        selectedBillId ||
+        effectiveView !== defaultAllowedView
+      ) {
+        ev.preventDefault();
+        handleBackNavigation();
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    document.addEventListener('backbutton', onCordovaBack);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      document.removeEventListener('backbutton', onCordovaBack);
+    };
+  }, [
+    mode,
+    mobileNavOpen,
+    reminderTarget,
+    selectedBillId,
+    effectiveView,
+    defaultAllowedView,
+  ]);
+
   const overdueReminderCount = useMemo(() => {
     const queue = buildReminderQueue(bills, {
       reminderBeforeDays: organization?.reminderBeforeDays ?? 3,

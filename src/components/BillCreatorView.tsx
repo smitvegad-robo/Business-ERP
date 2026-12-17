@@ -88,6 +88,7 @@ export function BillCreatorView({
   const [billNumber, setBillNumber] = useState(
     () => editingBill?.billNumber || generateNextBillNumber(defaultPrefix, bills)
   );
+  const [billNumberEdited, setBillNumberEdited] = useState(false);
   const [customerId, setCustomerId] = useState(initialCustomerId);
   const [manualCustomerName, setManualCustomerName] = useState(
     () => (editingBill && !initialCustomerObj ? editingBill.customerName : '')
@@ -184,7 +185,13 @@ export function BillCreatorView({
     setManualPendingAmount(hasPrev && prevIds.length === 0 ? editingBill.previousPendingAmount ?? 0 : 0);
     setNotes(editingBill.notes);
     setError(null);
+    setBillNumberEdited(true);
   }, [editingBill, organization?.defaultDivision, customers]);
+
+  useEffect(() => {
+    if (editingBill || billNumberEdited) return;
+    setBillNumber(generateNextBillNumber(defaultPrefix, bills));
+  }, [editingBill, billNumberEdited, defaultPrefix, bills]);
 
   useEffect(() => {
     if (editingBill) return;
@@ -828,7 +835,10 @@ export function BillCreatorView({
               type="text"
               maxLength={40}
               value={billNumber}
-              onChange={(e) => setBillNumber(e.target.value)}
+              onChange={(e) => {
+                setBillNumberEdited(true);
+                setBillNumber(e.target.value);
+              }}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>

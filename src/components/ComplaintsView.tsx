@@ -999,6 +999,21 @@ export function ComplaintsView() {
               </div>
 
               <div>
+                <label htmlFor="cmp-address" className="block text-xs font-medium text-slate-700 mb-1">
+                  {t('complaints.siteAddressLabel')}
+                </label>
+                <textarea
+                  id="cmp-address"
+                  rows={2}
+                  maxLength={SCHEMA_LIMITS.addressMax}
+                  value={customerAddress}
+                  onChange={(e) => setCustomerAddress(e.target.value)}
+                  placeholder={t('complaints.siteAddressPlaceholder')}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-medium text-slate-700">
                     {t('complaints.customerMobileLabel')}
@@ -1036,21 +1051,6 @@ export function ComplaintsView() {
                     </div>
                   ))}
                 </div>
-              </div>
-
-              <div>
-                <label htmlFor="cmp-address" className="block text-xs font-medium text-slate-700 mb-1">
-                  {t('complaints.siteAddressLabel')}
-                </label>
-                <textarea
-                  id="cmp-address"
-                  rows={2}
-                  maxLength={SCHEMA_LIMITS.addressMax}
-                  value={customerAddress}
-                  onChange={(e) => setCustomerAddress(e.target.value)}
-                  placeholder={t('complaints.siteAddressPlaceholder')}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
               </div>
 
               <div>

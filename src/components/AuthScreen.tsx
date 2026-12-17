@@ -97,11 +97,19 @@ export function AuthScreen() {
     if (authError) clearAuthError();
   };
 
+  const isAlreadyAcceptedInvite =
+    activeInvite.status === 'invalid' &&
+    Boolean(activeInvite.errorMessage?.includes('already been accepted'));
+  const hideFormForBrokenInvite =
+    activeInvite.status === 'invalid' && !isAlreadyAcceptedInvite;
+
   const subtitleText = isInviteActive
     ? t('auth.signUpSubtitle')
-    : isForgotPassword
-      ? 'Reset your password'
-      : t('auth.signInSubtitle');
+    : hideFormForBrokenInvite
+      ? 'Invitation unavailable'
+      : isForgotPassword
+        ? 'Reset your password'
+        : t('auth.signInSubtitle');
 
   return (
     <main className="min-h-screen bg-slate-50 flex items-center justify-center px-4 py-10">
@@ -144,7 +152,7 @@ export function AuthScreen() {
           </div>
         )}
 
-        {isForgotPassword && !isInviteActive && (
+        {isForgotPassword && !isInviteActive && !hideFormForBrokenInvite && (
           <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3 leading-relaxed">
             Enter your registered email ID. A password reset link will be sent only if your email matches an active account.
           </p>
@@ -165,7 +173,7 @@ export function AuthScreen() {
               onClick={handleDismissInvite}
               className="text-xs font-semibold text-amber-900 underline hover:text-amber-950"
             >
-              Dismiss and sign in
+              Sign in with an existing account
             </button>
           </div>
         )}
@@ -191,128 +199,130 @@ export function AuthScreen() {
           </div>
         )}
 
-        <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-4" noValidate>
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label htmlFor="auth-email" className="block text-xs font-medium text-slate-700">
-                {t('auth.email')}
-              </label>
-              {isInviteActive && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700">
-                  <Lock className="w-3 h-3" aria-hidden="true" />
-                  <span>Locked to invite</span>
-                </span>
-              )}
-            </div>
-            <div className="relative">
-              <Mail
-                className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                id="auth-email"
-                type="email"
-                autoComplete="username"
-                maxLength={254}
-                required
-                readOnly={isInviteActive}
-                aria-readonly={isInviteActive}
-                disabled={isBusy || activeInvite.status === 'loading'}
-                value={isInviteActive ? invitedEmail : email}
-                onChange={(e) => {
-                  if (isInviteActive) return;
-                  setEmail(e.target.value);
-                  setResetNotice(null);
-                  if (authError) clearAuthError();
-                }}
-                placeholder="name@company.com"
-                className={`w-full pl-9 pr-3 py-2.5 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50 ${
-                  isInviteActive
-                    ? 'bg-slate-100 border-slate-300 text-slate-700 cursor-not-allowed'
-                    : 'bg-white border-slate-300'
-                }`}
-              />
-            </div>
-          </div>
-
-          {!isForgotPassword && (
+        {!hideFormForBrokenInvite && (
+          <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-4" noValidate>
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label htmlFor="auth-password" className="block text-xs font-medium text-slate-700">
-                  {t('auth.password')}
+                <label htmlFor="auth-email" className="block text-xs font-medium text-slate-700">
+                  {t('auth.email')}
                 </label>
-                {!isInviteActive && (
-                  <button
-                    type="button"
-                    disabled={isBusy || activeInvite.status === 'loading'}
-                    data-testid="forgot-password-btn"
-                    onClick={handleOpenForgotPassword}
-                    className="text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline disabled:opacity-50"
-                  >
-                    Forgot password?
-                  </button>
+                {isInviteActive && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700">
+                    <Lock className="w-3 h-3" aria-hidden="true" />
+                    <span>Locked to invite</span>
+                  </span>
                 )}
               </div>
               <div className="relative">
-                <Lock
+                <Mail
                   className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                   aria-hidden="true"
                 />
                 <input
-                  id="auth-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete={isInviteActive ? 'new-password' : 'current-password'}
-                  maxLength={128}
+                  id="auth-email"
+                  type="email"
+                  autoComplete="username"
+                  maxLength={254}
                   required
+                  readOnly={isInviteActive}
+                  aria-readonly={isInviteActive}
                   disabled={isBusy || activeInvite.status === 'loading'}
-                  value={password}
+                  value={isInviteActive ? invitedEmail : email}
                   onChange={(e) => {
-                    setPassword(e.target.value);
+                    if (isInviteActive) return;
+                    setEmail(e.target.value);
+                    setResetNotice(null);
                     if (authError) clearAuthError();
                   }}
-                  placeholder={t('auth.passwordPlaceholder')}
-                  className="w-full pl-9 pr-10 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
+                  placeholder="name@company.com"
+                  className={`w-full pl-9 pr-3 py-2.5 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50 ${
+                    isInviteActive
+                      ? 'bg-slate-100 border-slate-300 text-slate-700 cursor-not-allowed'
+                      : 'bg-white border-slate-300'
+                  }`}
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 rounded"
-                >
-                  {showPassword ? (
-                    <EyeOff className="w-4 h-4" aria-hidden="true" />
-                  ) : (
-                    <Eye className="w-4 h-4" aria-hidden="true" />
-                  )}
-                </button>
               </div>
             </div>
-          )}
 
-          <button
-            type="submit"
-            disabled={isBusy || activeInvite.status === 'loading'}
-            data-testid={isForgotPassword && !isInviteActive ? 'send-reset-btn' : 'email-signin-btn'}
-            className="w-full py-2.5 px-4 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap mt-2"
-          >
-            <span>
-              {isBusy
-                ? isInviteActive
-                  ? t('auth.creatingAccount')
-                  : isForgotPassword
-                    ? 'Sending reset link...'
-                    : t('auth.signingIn')
-                : isInviteActive
-                  ? t('auth.signUp')
-                  : isForgotPassword
-                    ? 'Send Reset Link'
-                    : t('auth.signIn')}
-            </span>
-            <ArrowRight className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </form>
+            {!isForgotPassword && (
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label htmlFor="auth-password" className="block text-xs font-medium text-slate-700">
+                    {t('auth.password')}
+                  </label>
+                  {!isInviteActive && (
+                    <button
+                      type="button"
+                      disabled={isBusy || activeInvite.status === 'loading'}
+                      data-testid="forgot-password-btn"
+                      onClick={handleOpenForgotPassword}
+                      className="text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline disabled:opacity-50"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <Lock
+                    className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete={isInviteActive ? 'new-password' : 'current-password'}
+                    maxLength={128}
+                    required
+                    disabled={isBusy || activeInvite.status === 'loading'}
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (authError) clearAuthError();
+                    }}
+                    placeholder={t('auth.passwordPlaceholder')}
+                    className="w-full pl-9 pr-10 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 rounded"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
 
-        {isForgotPassword && !isInviteActive && (
+            <button
+              type="submit"
+              disabled={isBusy || activeInvite.status === 'loading'}
+              data-testid={isForgotPassword && !isInviteActive ? 'send-reset-btn' : 'email-signin-btn'}
+              className="w-full py-2.5 px-4 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap mt-2"
+            >
+              <span>
+                {isBusy
+                  ? isInviteActive
+                    ? t('auth.creatingAccount')
+                    : isForgotPassword
+                      ? 'Sending reset link...'
+                      : t('auth.signingIn')
+                  : isInviteActive
+                    ? t('auth.signUp')
+                    : isForgotPassword
+                      ? 'Send Reset Link'
+                      : t('auth.signIn')}
+              </span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </form>
+        )}
+
+        {isForgotPassword && !isInviteActive && !hideFormForBrokenInvite && (
           <div className="pt-2 border-t border-slate-100 text-center">
             <button
               type="button"

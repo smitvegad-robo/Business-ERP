@@ -497,7 +497,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             status: 'invalid',
             inviteId,
             invite: null,
-            errorMessage: 'This invitation link is invalid or no longer exists. Ask your administrator for a new link.',
+            errorMessage:
+              'This invitation link is invalid, expired, or was deleted. Ask your administrator to create a new invite link in Team & Settings.',
           });
           return;
         }

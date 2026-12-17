@@ -91,6 +91,16 @@ test('buildInviteUrl always uses PUBLIC_APP_URL for preview/hosted domains and f
     }),
     'http://localhost:3000/Business-ERP/?invite=inv_local99'
   );
+
+  // Portless localhost (Capacitor Android/iOS WebView) must use PUBLIC_APP_URL
+  assert.equal(
+    buildInviteUrl('inv_apk1', {
+      hostname: 'localhost',
+      origin: 'http://localhost',
+      pathname: '/',
+    }),
+    'https://smitvegad-robo.github.io/Business-ERP/?invite=inv_apk1'
+  );
 });
 
 test('buildInviteGmailUrl opens Gmail compose with recipient, exact subject, and public invite link', () => {

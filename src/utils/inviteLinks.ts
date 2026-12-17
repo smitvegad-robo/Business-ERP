@@ -85,11 +85,18 @@ export function parseEmailFromSearch(search: string): string | null {
  * Falls back to `origin + pathname` only when running locally on `localhost` / `127.0.0.1`.
  */
 export function resolveInviteBaseUrl(loc?: InviteLocationLike | null): string {
+  const isNativeCapacitor =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor
+        ?.isNativePlatform?.()
+    );
   const host = (loc?.hostname || '').trim().toLowerCase();
   const isLocalhost = host === 'localhost' || host === '127.0.0.1';
-  if (isLocalhost && loc?.origin) {
-    const cleanOrigin = loc.origin.replace(/\/+$/, '');
-    const rawPath = loc.pathname || '/';
+  const cleanOrigin = (loc?.origin || '').replace(/\/+$/, '');
+  const hasDevPort = /:\d+$/.test(cleanOrigin);
+  if (!isNativeCapacitor && isLocalhost && hasDevPort) {
+    const rawPath = loc?.pathname || '/';
     const cleanPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
     return `${cleanOrigin}${cleanPath}`;
   }

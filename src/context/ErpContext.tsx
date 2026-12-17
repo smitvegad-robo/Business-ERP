@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut as fbSignOut,
   type User,
@@ -297,6 +298,7 @@ interface ErpContextValue {
   clearAuthError: () => void;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (email: string, password: string) => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; message?: string }>;
   signOut: () => Promise<void>;
   createBill: (payload: CreateBillPayload) => Promise<Bill>;
   updateBill: (existingBill: Bill, payload: CreateBillPayload) => Promise<Bill>;
@@ -1400,47 +1402,95 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const signUpWithEmail = useCallback(async (rawEmail: string, password: string) => {
-    if (!auth || !isFirebaseConfigured) {
-      setAuthError('Firebase Authentication is unavailable.');
-      return;
-    }
-
-    const email = sanitizeText(rawEmail, SCHEMA_LIMITS.emailMax).toLowerCase();
-    if (!email || !password) {
-      setAuthError('Enter both your email address and password to create an account.');
-      return;
-    }
-    if (password.length < 6) {
-      setAuthError('Password must be at least 6 characters long.');
-      return;
-    }
-
-    setAuthError(null);
-    setIsBusy(true);
-    try {
-      await createUserWithEmailAndPassword(auth, email, password);
-      clearLoginRateLimit();
-    } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      if (code === 'auth/email-already-in-use') {
-        try {
-          await signInWithEmailAndPassword(auth, email, password);
-          clearLoginRateLimit();
-          return;
-        } catch (signInErr) {
-          setAuthError(formatFirebaseAuthError(signInErr));
-          setIsBusy(false);
-          return;
-        }
+  const signUpWithEmail = useCallback(
+    async (rawEmail: string, password: string) => {
+      if (!auth || !isFirebaseConfigured) {
+        setAuthError('Firebase Authentication is unavailable.');
+        return;
       }
-      setAuthError(formatFirebaseAuthError(err));
-      setIsBusy(false);
-    }
-  }, []);
+      if (activeInvite.status !== 'valid' || !activeInvite.invite) {
+        setAuthError('Account creation is only available through an invitation link from your administrator.');
+        return;
+      }
+
+      const email = sanitizeText(activeInvite.invite.email || rawEmail, SCHEMA_LIMITS.emailMax).toLowerCase();
+      if (!email || !password) {
+        setAuthError('Enter both your email address and password to create an account.');
+        return;
+      }
+      if (password.length < 6) {
+        setAuthError('Password must be at least 6 characters long.');
+        return;
+      }
+
+      setAuthError(null);
+      setIsBusy(true);
+      try {
+        await createUserWithEmailAndPassword(auth, email, password);
+        clearLoginRateLimit();
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (code === 'auth/email-already-in-use') {
+          try {
+            await signInWithEmailAndPassword(auth, email, password);
+            clearLoginRateLimit();
+            return;
+          } catch (signInErr) {
+            setAuthError(formatFirebaseAuthError(signInErr));
+            setIsBusy(false);
+            return;
+          }
+        }
+        setAuthError(formatFirebaseAuthError(err));
+        setIsBusy(false);
+      }
+    },
+    [activeInvite.invite, activeInvite.status]
+  );
+
+  const sendPasswordReset = useCallback(
+    async (rawEmail: string): Promise<{ ok: boolean; message?: string }> => {
+      if (!auth || !isFirebaseConfigured) {
+        setAuthError('Firebase Authentication is unavailable.');
+        return { ok: false };
+      }
+
+      const email = sanitizeText(rawEmail, SCHEMA_LIMITS.emailMax).trim().toLowerCase();
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        setAuthError('Enter a valid email address to reset your password.');
+        return { ok: false };
+      }
+
+      setAuthError(null);
+      setIsBusy(true);
+      try {
+        await sendPasswordResetEmail(auth, email);
+        return {
+          ok: true,
+          message: `If ${email} matches a registered account, a password reset link has been sent. Open the link in your inbox to set a new password.`,
+        };
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        if (code === 'auth/user-not-found') {
+          setAuthError(
+            'No registered account matches this email ID (auth/user-not-found). Only a matching registered email can change its password.'
+          );
+        } else {
+          setAuthError(formatFirebaseAuthError(err));
+        }
+        return { ok: false };
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    []
+  );
 
   const signOut = useCallback(async () => {
     try {
@@ -2729,6 +2779,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       clearAuthError,
       signInWithEmail,
       signUpWithEmail,
+      sendPasswordReset,
       signOut,
       createBill,
       updateBill,
@@ -2786,6 +2837,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       clearAuthError,
       signInWithEmail,
       signUpWithEmail,
+      sendPasswordReset,
       signOut,
       createBill,
       updateBill,

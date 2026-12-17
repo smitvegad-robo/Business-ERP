@@ -511,45 +511,50 @@ export function ComplaintsView() {
                 );
                 return (
                   <li key={c.id} className="p-4 space-y-3 hover:bg-slate-50/60 transition-colors">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono tabular-nums text-xs font-semibold text-blue-700">
-                            {c.complaintNumber}
-                          </span>
-                          <span className={`text-xs font-semibold ${st.textClass}`}>{st.label}</span>
-                          {c.division && (
-                            <span className="text-xs text-slate-400">
-                              · {getDivisionLabel(c.division, language)}
+                    <div className="space-y-1.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono tabular-nums text-xs font-semibold text-blue-700">
+                              {c.complaintNumber}
                             </span>
+                            <span className={`text-xs font-semibold ${st.textClass}`}>{st.label}</span>
+                            {c.division && (
+                              <span className="text-xs text-slate-400">
+                                · {getDivisionLabel(c.division, language)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-sm font-semibold text-slate-900 mt-0.5 break-words">
+                            <TText text={c.customerName} />
+                          </p>
+                          {c.customerPhone && (
+                            <p className="text-xs text-slate-500 font-mono break-words mt-0.5 flex items-start gap-1">
+                              <Phone className="w-3 h-3 shrink-0 text-slate-400 mt-0.5" aria-hidden="true" />
+                              <span>{c.customerPhone}</span>
+                            </p>
                           )}
                         </div>
-                        <p className="text-sm font-semibold text-slate-900 mt-0.5 truncate">
-                          <TText text={c.customerName} />
-                        </p>
-                        {c.customerPhone && (
-                          <p className="text-xs text-slate-500 font-mono truncate mt-0.5 flex items-center gap-1">
-                            <Phone className="w-3 h-3 shrink-0 text-slate-400" aria-hidden="true" />
-                            <span>{c.customerPhone}</span>
-                          </p>
-                        )}
-                        {c.customerAddress && (
-                          <p className="text-xs text-slate-500 truncate mt-0.5">
-                            <TText text={c.customerAddress} />
-                          </p>
-                        )}
-                      </div>
 
-                      <div className="text-right shrink-0">
-                        <p className="font-mono tabular-nums text-xs text-slate-500">
-                          {formatDisplayDate(c.reportedDate, language)}
-                        </p>
-                        {c.status === 'closed' && showAmount && (
-                          <p className="font-mono tabular-nums text-sm font-semibold text-green-700 mt-1">
-                            {formatCurrency(c.amountReceived, c.currency)}
+                        <div className="text-right shrink-0">
+                          <p className="font-mono tabular-nums text-xs text-slate-500">
+                            {formatDisplayDate(c.reportedDate, language)}
                           </p>
-                        )}
+                          {c.status === 'closed' && showAmount && (
+                            <p className="font-mono tabular-nums text-sm font-semibold text-green-700 mt-1">
+                              {formatCurrency(c.amountReceived, c.currency)}
+                            </p>
+                          )}
+                        </div>
                       </div>
+                      {c.customerAddress && (
+                        <p
+                          data-testid={`mobile-complaint-address-${c.id}`}
+                          className="text-xs text-slate-500 break-words whitespace-pre-line leading-relaxed"
+                        >
+                          <TText text={c.customerAddress} />
+                        </p>
+                      )}
                     </div>
 
                     <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3 space-y-1.5">
@@ -715,15 +720,18 @@ export function ComplaintsView() {
                             <p className="text-xs text-slate-400 mt-0.5">{getDivisionLabel(c.division, language)}</p>
                           )}
                         </td>
-                        <td className="py-3.5 px-3 max-w-[220px]">
-                          <p className="font-medium text-slate-900 truncate">
+                        <td className="py-3.5 px-3 min-w-[200px] max-w-[280px]">
+                          <p className="font-medium text-slate-900 break-words">
                             <TText text={c.customerName} />
                           </p>
                           {c.customerPhone && (
-                            <p className="text-xs text-slate-500 font-mono truncate">{c.customerPhone}</p>
+                            <p className="text-xs text-slate-500 font-mono break-words">{c.customerPhone}</p>
                           )}
                           {c.customerAddress && (
-                            <p className="text-xs text-slate-400 truncate">
+                            <p
+                              data-testid={`desktop-complaint-address-${c.id}`}
+                              className="text-xs text-slate-500 mt-0.5 break-words whitespace-pre-line leading-relaxed"
+                            >
                               <TText text={c.customerAddress} />
                             </p>
                           )}
@@ -1034,9 +1042,9 @@ export function ComplaintsView() {
                 <label htmlFor="cmp-address" className="block text-xs font-medium text-slate-700 mb-1">
                   {t('complaints.siteAddressLabel')}
                 </label>
-                <input
+                <textarea
                   id="cmp-address"
-                  type="text"
+                  rows={2}
                   maxLength={SCHEMA_LIMITS.addressMax}
                   value={customerAddress}
                   onChange={(e) => setCustomerAddress(e.target.value)}
@@ -1180,14 +1188,19 @@ export function ComplaintsView() {
             <form onSubmit={handleCloseSubmit} className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm font-semibold text-slate-900">
+                  <p className="text-sm font-semibold text-slate-900 break-words">
                     <TText text={closingTarget.customerName} />
                   </p>
                   {closingTarget.customerPhone && (
                     <span className="text-xs font-mono text-slate-500">{closingTarget.customerPhone}</span>
                   )}
                 </div>
-                <p className="text-xs text-slate-600">
+                {closingTarget.customerAddress && (
+                  <p className="text-xs text-slate-500 break-words whitespace-pre-line leading-relaxed">
+                    <TText text={closingTarget.customerAddress} />
+                  </p>
+                )}
+                <p className="text-xs text-slate-600 break-words whitespace-pre-line">
                   <TText text={closingTarget.issueDescription} />
                 </p>
               </div>

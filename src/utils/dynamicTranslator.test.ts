@@ -4,7 +4,9 @@ import {
   buildCacheKey,
   chunkTextsForBatch,
   clearInMemoryTranslationCache,
+  flushPendingQueue,
   getCachedTranslation,
+  requestDynamicTranslation,
   setCachedTranslation,
   shouldSkipTranslation,
 } from './dynamicTranslator';
@@ -58,4 +60,74 @@ test('in-memory translation cache stores and retrieves per-language entries clea
 
   clearInMemoryTranslationCache();
   assert.equal(getCachedTranslation('hi', 'Katargam, Surat'), null);
+});
+
+test('requestDynamicTranslation falls back to public HTTPS + offline Hinglish translation when /api/translate returns 404 (mobile APK / GitHub Pages)', async () => {
+  clearInMemoryTranslationCache();
+  const originalFetch = globalThis.fetch;
+  const calledUrls: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calledUrls.push(url);
+    if (url.includes('/api/translate')) {
+      return new Response('Not Found', { status: 404 });
+    }
+    if (url.includes('translate.googleapis.com')) {
+      // Simulate Google Translate returning partial Gujarati with leftover Latin HP
+      return new Response(
+        JSON.stringify([
+          [['ઘંટી કામ કરતી નથી [[7492]] ગીઝર બળી ગયું છે 10 લિટર ગીઝર જોઈએ છે HP', 'source']],
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('Unexpected', { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    requestDynamicTranslation('gu', 'Ghanti not working');
+    requestDynamicTranslation('gu', 'Geyser bali gayu chhe 10 ltr geyser joye chhe HP');
+    flushPendingQueue('gu');
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    const tr1 = getCachedTranslation('gu', 'Ghanti not working');
+    const tr2 = getCachedTranslation('gu', 'Geyser bali gayu chhe 10 ltr geyser joye chhe HP');
+    assert.ok(tr1 && tr1.includes('ઘંટી'));
+    assert.ok(tr2 && tr2.includes('ગીઝર') && tr2.includes('એચપી'));
+    assert.equal(/[A-Za-z]/.test(tr2 || ''), false);
+    assert.ok(calledUrls.some((u) => u.includes('/api/translate')));
+    assert.ok(calledUrls.some((u) => u.includes('translate.googleapis.com')));
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearInMemoryTranslationCache();
+  }
+});
+
+test('requestDynamicTranslation falls back to offline translator immediately when all network requests fail (offline APK)', async () => {
+  clearInMemoryTranslationCache();
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async () => {
+    throw new Error('Network unreachable');
+  }) as typeof fetch;
+
+  try {
+    requestDynamicTranslation('gu', 'Kanti bhai');
+    requestDynamicTranslation('gu', '103 lake view hights, dabholi gam, opp. sarjan hights');
+    flushPendingQueue('gu');
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    const name = getCachedTranslation('gu', 'Kanti bhai');
+    const addr = getCachedTranslation('gu', '103 lake view hights, dabholi gam, opp. sarjan hights');
+    assert.ok(name && name.includes('ભાઈ'));
+    assert.equal(/[A-Za-z]/.test(name || ''), false);
+    assert.ok(addr && addr.includes('ડભોલી ગામ'));
+    assert.equal(/[A-Za-z]/.test(addr || ''), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearInMemoryTranslationCache();
+  }
 });

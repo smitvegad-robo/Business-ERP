@@ -1,17 +1,22 @@
 import type { LanguageCode } from '../types/erp';
+import { translateOffline, translateRemainingLatin } from './offlineTranslator';
 
-export const TRANSLATION_CACHE_KEY = 'priya_erp_tr_cache_v1';
+export const TRANSLATION_CACHE_KEY = 'priya_erp_tr_cache_v2';
+const LEGACY_TRANSLATION_CACHE_KEY = 'priya_erp_tr_cache_v1';
 export const MAX_CLIENT_CACHE_ENTRIES = 1500;
 export const MAX_CLIENT_BATCH_SIZE = 50;
+const PUBLIC_SUB_BATCH_SIZE = 10;
 const BATCH_DELAY_MS = 60;
-const FAILURE_COOLDOWN_MS = 15_000;
+const NETWORK_TIMEOUT_MS = 5000;
+const ONLINE_UPGRADE_COOLDOWN_MS = 30_000;
 
 type TargetLang = 'hi' | 'gu';
 type Listener = () => void;
 
 const memoryCache = new Map<string, string>();
+const offlineFallbackKeys = new Set<string>();
+const upgradeAttemptedUntil = new Map<string, number>();
 const inFlightKeys = new Set<string>();
-const failedUntil = new Map<string, number>();
 const pendingQueues: Record<TargetLang, Set<string>> = {
   hi: new Set<string>(),
   gu: new Set<string>(),
@@ -22,6 +27,7 @@ const flushTimers: Record<TargetLang, ReturnType<typeof setTimeout> | null> = {
 };
 const listeners = new Set<Listener>();
 let storageHydrated = false;
+let apiEndpointUnavailable = false;
 
 export function buildCacheKey(lang: TargetLang, text: string): string {
   return `${lang}:${text}`;
@@ -65,7 +71,9 @@ function hydrateCacheOnce(): void {
   storageHydrated = true;
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    const raw = window.localStorage.getItem(TRANSLATION_CACHE_KEY);
+    const raw =
+      window.localStorage.getItem(TRANSLATION_CACHE_KEY) ||
+      window.localStorage.getItem(LEGACY_TRANSLATION_CACHE_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
@@ -87,10 +95,15 @@ function persistCache(): void {
       const oldestKey = memoryCache.keys().next().value;
       if (!oldestKey) break;
       memoryCache.delete(oldestKey);
+      offlineFallbackKeys.delete(oldestKey);
     }
     const obj: Record<string, string> = {};
     for (const [k, v] of memoryCache.entries()) {
-      obj[k] = v;
+      // Do not permanently save rough offline fallbacks so online translations
+      // can cleanly replace them on next app launch if needed.
+      if (!offlineFallbackKeys.has(k)) {
+        obj[k] = v;
+      }
     }
     window.localStorage.setItem(TRANSLATION_CACHE_KEY, JSON.stringify(obj));
   } catch {
@@ -115,53 +128,22 @@ export function subscribeTranslationUpdates(listener: Listener): () => void {
   };
 }
 
-const retryAttempts = new Map<string, number>();
-const retryTimers = new Set<ReturnType<typeof setTimeout>>();
-const MAX_CLIENT_RETRIES = 3;
-
-function scheduleRetryBatch(lang: TargetLang, batch: string[]): void {
-  const retryable: string[] = [];
-  let maxDelay = 1500;
-  for (const text of batch) {
-    const key = buildCacheKey(lang, text);
-    const nextAttempt = (retryAttempts.get(key) || 0) + 1;
-    if (nextAttempt <= MAX_CLIENT_RETRIES) {
-      retryAttempts.set(key, nextAttempt);
-      retryable.push(text);
-      maxDelay = Math.max(maxDelay, nextAttempt * 1800);
-    } else {
-      failedUntil.set(key, Date.now() + FAILURE_COOLDOWN_MS);
-    }
-  }
-  if (retryable.length === 0) return;
-
-  const timer = setTimeout(() => {
-    retryTimers.delete(timer);
-    for (const text of retryable) {
-      const key = buildCacheKey(lang, text);
-      if (!memoryCache.has(key) && !inFlightKeys.has(key)) {
-        pendingQueues[lang].add(text);
-      }
-    }
-    if (pendingQueues[lang].size > 0 && !flushTimers[lang]) {
-      flushTimers[lang] = setTimeout(() => flushPendingQueue(lang), BATCH_DELAY_MS);
-    }
-  }, maxDelay);
-  retryTimers.add(timer);
-}
-
 export function clearInMemoryTranslationCache(): void {
   memoryCache.clear();
+  offlineFallbackKeys.clear();
+  upgradeAttemptedUntil.clear();
   inFlightKeys.clear();
-  failedUntil.clear();
-  retryAttempts.clear();
-  for (const t of retryTimers) {
-    clearTimeout(t);
-  }
-  retryTimers.clear();
   pendingQueues.hi.clear();
   pendingQueues.gu.clear();
+  for (const lang of ['hi', 'gu'] as const) {
+    const timer = flushTimers[lang];
+    if (timer) {
+      clearTimeout(timer);
+      flushTimers[lang] = null;
+    }
+  }
   storageHydrated = false;
+  apiEndpointUnavailable = false;
   notifyListeners();
 }
 
@@ -180,19 +162,58 @@ export function setCachedTranslation(lang: TargetLang, original: string, transla
   const cleanTranslated = normalizeTranslatableText(translated);
   if (!cleanOriginal || !cleanTranslated) return;
   const key = buildCacheKey(lang, cleanOriginal);
+  offlineFallbackKeys.delete(key);
   memoryCache.delete(key);
   memoryCache.set(key, cleanTranslated);
   persistCache();
 }
 
-async function dispatchBatch(lang: TargetLang, batch: string[]): Promise<void> {
-  if (batch.length === 0) return;
-  const keys = batch.map((text) => buildCacheKey(lang, text));
-  keys.forEach((k) => inFlightKeys.add(k));
-
-  let succeeded = false;
+function isStaticOrNativeRuntime(): boolean {
+  if (apiEndpointUnavailable) return true;
+  if (typeof window === 'undefined') return false;
   try {
-    const res = await fetch('/api/translate', {
+    const win = window as unknown as {
+      Capacitor?: { isNativePlatform?: () => boolean };
+    };
+    if (win.Capacitor?.isNativePlatform?.() === true) {
+      return true;
+    }
+    const protocol = window.location?.protocol || '';
+    if (protocol === 'file:' || protocol === 'capacitor:' || protocol === 'app:') {
+      return true;
+    }
+    const hostname = window.location?.hostname || '';
+    if (hostname.endsWith('.github.io')) {
+      return true;
+    }
+  } catch {
+    // Ignore access errors
+  }
+  return false;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = NETWORK_TIMEOUT_MS
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function translateViaApiEndpoint(lang: TargetLang, batch: string[]): Promise<string[] | null> {
+  if (isStaticOrNativeRuntime()) return null;
+
+  try {
+    const res = await fetchWithTimeout('/api/translate', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -203,44 +224,184 @@ async function dispatchBatch(lang: TargetLang, batch: string[]): Promise<void> {
       }),
     });
 
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      apiEndpointUnavailable = true;
+      return null;
+    }
+
     if (!res.ok) {
-      return;
+      return null;
     }
 
     const data = (await res.json()) as { translations?: unknown };
     if (!Array.isArray(data.translations) || data.translations.length !== batch.length) {
-      return;
+      return null;
     }
 
-    let updated = false;
-    for (let i = 0; i < batch.length; i += 1) {
-      const translated = data.translations[i];
-      const key = keys[i];
-      failedUntil.delete(key);
-      retryAttempts.delete(key);
-      if (typeof translated === 'string' && translated.trim()) {
-        memoryCache.delete(key);
-        memoryCache.set(key, translated.trim());
-        updated = true;
-      }
-    }
-
-    succeeded = true;
-    if (updated) {
-      persistCache();
-      notifyListeners();
-    }
+    return data.translations.map((item, idx) =>
+      typeof item === 'string' && item.trim() ? item.trim() : batch[idx]
+    );
   } catch {
-    succeeded = false;
-  } finally {
-    keys.forEach((k) => inFlightKeys.delete(k));
-    if (!succeeded) {
-      scheduleRetryBatch(lang, batch);
-    }
+    return null;
   }
 }
 
-function flushPendingQueue(lang: TargetLang): void {
+function parsePublicTranslatePayload(payload: unknown): string | null {
+  if (!Array.isArray(payload) || !Array.isArray(payload[0])) return null;
+  const segments = payload[0] as unknown[];
+  const combined = segments
+    .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+    .join('')
+    .trim();
+  return combined || null;
+}
+
+async function translateSingleViaPublicEndpoint(lang: TargetLang, text: string): Promise<string | null> {
+  const url =
+    `https://translate.googleapis.com/translate_a/single` +
+    `?client=gtx&sl=auto&tl=${lang}&dt=t&q=${encodeURIComponent(text)}`;
+  try {
+    const res = await fetchWithTimeout(url, { method: 'GET' });
+    if (!res.ok) return null;
+    const payload = (await res.json()) as unknown;
+    const rawTranslated = parsePublicTranslatePayload(payload);
+    if (!rawTranslated) return null;
+    return translateRemainingLatin(lang, rawTranslated);
+  } catch {
+    return null;
+  }
+}
+
+async function translateBatchViaPublicEndpoint(lang: TargetLang, batch: string[]): Promise<(string | null)[]> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return batch.map(() => null);
+  }
+
+  const results: (string | null)[] = new Array(batch.length).fill(null);
+  const subBatches = chunkTextsForBatch(batch, PUBLIC_SUB_BATCH_SIZE);
+  const SEPARATOR = '\n[[7492]]\n';
+
+  let offset = 0;
+  for (const sub of subBatches) {
+    let subResolved = false;
+
+    // Fast path: attempt joined batch when texts don't contain the delimiter
+    if (sub.length > 1 && sub.every((t) => !t.includes('[[7492]]'))) {
+      const joined = sub.join(SEPARATOR);
+      const url =
+        `https://translate.googleapis.com/translate_a/single` +
+        `?client=gtx&sl=auto&tl=${lang}&dt=t&q=${encodeURIComponent(joined)}`;
+      try {
+        const res = await fetchWithTimeout(url, { method: 'GET' });
+        if (res.ok) {
+          const payload = (await res.json()) as unknown;
+          const combined = parsePublicTranslatePayload(payload);
+          if (combined) {
+            const parts = combined.split(/\s*\[\[\s*7492\s*\]\]\s*/);
+            if (parts.length === sub.length && parts.every((p) => p.trim().length > 0)) {
+              for (let j = 0; j < sub.length; j += 1) {
+                results[offset + j] = translateRemainingLatin(lang, parts[j].trim());
+              }
+              subResolved = true;
+            }
+          }
+        }
+      } catch {
+        // Fall through to per-item or offline fallback
+      }
+    }
+
+    if (!subResolved) {
+      // Translate items in small parallel slices (max 4 at once)
+      const sliceSize = 4;
+      for (let i = 0; i < sub.length; i += sliceSize) {
+        const group = sub.slice(i, i + sliceSize);
+        const groupResults = await Promise.all(
+          group.map((item) => translateSingleViaPublicEndpoint(lang, item))
+        );
+        for (let g = 0; g < groupResults.length; g += 1) {
+          results[offset + i + g] = groupResults[g];
+        }
+      }
+    }
+
+    offset += sub.length;
+  }
+
+  return results;
+}
+
+async function dispatchBatch(lang: TargetLang, batch: string[]): Promise<void> {
+  if (batch.length === 0) return;
+  const keys = batch.map((text) => buildCacheKey(lang, text));
+  keys.forEach((k) => inFlightKeys.add(k));
+
+  try {
+    // Stage 1: Express /api/translate (Gemini server endpoint in AI Studio / Node server)
+    const apiTranslations = await translateViaApiEndpoint(lang, batch);
+    if (apiTranslations) {
+      let updated = false;
+      for (let i = 0; i < batch.length; i += 1) {
+        const key = keys[i];
+        const translated = apiTranslations[i];
+        if (translated && translated.trim()) {
+          offlineFallbackKeys.delete(key);
+          upgradeAttemptedUntil.delete(key);
+          memoryCache.delete(key);
+          memoryCache.set(key, translated.trim());
+          updated = true;
+        }
+      }
+      if (updated) {
+        persistCache();
+        notifyListeners();
+      }
+      return;
+    }
+
+    // Stage 2: Public HTTPS translation fallback + Hinglish/Gujlish post-processing
+    // (used automatically inside standalone Android APK, Windows desktop app, and GitHub Pages)
+    const publicTranslations = await translateBatchViaPublicEndpoint(lang, batch);
+
+    let updated = false;
+    let shouldPersist = false;
+    for (let i = 0; i < batch.length; i += 1) {
+      const key = keys[i];
+      const original = batch[i];
+      const publicHit = publicTranslations[i];
+
+      if (publicHit && publicHit.trim() && publicHit.trim() !== original) {
+        offlineFallbackKeys.delete(key);
+        upgradeAttemptedUntil.delete(key);
+        memoryCache.delete(key);
+        memoryCache.set(key, publicHit.trim());
+        updated = true;
+        shouldPersist = true;
+      } else {
+        // Stage 3: Pure offline dictionary + phonetic Gujarati/Hindi transliterator
+        const offlineHit = translateOffline(lang, original);
+        if (offlineHit && offlineHit.trim()) {
+          offlineFallbackKeys.add(key);
+          upgradeAttemptedUntil.set(key, Date.now() + ONLINE_UPGRADE_COOLDOWN_MS);
+          memoryCache.delete(key);
+          memoryCache.set(key, offlineHit.trim());
+          updated = true;
+        }
+      }
+    }
+
+    if (shouldPersist) {
+      persistCache();
+    }
+    if (updated) {
+      notifyListeners();
+    }
+  } finally {
+    keys.forEach((k) => inFlightKeys.delete(k));
+  }
+}
+
+export function flushPendingQueue(lang: TargetLang): void {
   flushTimers[lang] = null;
   const queue = pendingQueues[lang];
   if (queue.size === 0) return;
@@ -260,10 +421,15 @@ export function requestDynamicTranslation(lang: LanguageCode, rawText: string | 
 
   hydrateCacheOnce();
   const key = buildCacheKey(lang, text);
-  if (memoryCache.has(key) || inFlightKeys.has(key)) return;
+  if (inFlightKeys.has(key)) return;
 
-  const cooldownExpiry = failedUntil.get(key);
-  if (cooldownExpiry && Date.now() < cooldownExpiry) return;
+  if (memoryCache.has(key)) {
+    // Allow periodic background upgrade of offline-only translations when online
+    if (!offlineFallbackKeys.has(key)) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const cooldown = upgradeAttemptedUntil.get(key) ?? 0;
+    if (Date.now() < cooldown) return;
+  }
 
   pendingQueues[lang].add(text);
   if (!flushTimers[lang]) {

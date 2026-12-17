@@ -424,6 +424,17 @@ export function getCarriedForwardBillMap(bills: Bill[], excludeBillId?: string):
   return map;
 }
 
+export const WALK_IN_CUSTOMER_PREFIX = 'walkin_';
+
+export function isWalkInCustomerId(customerId: string | null | undefined): boolean {
+  return Boolean(customerId && customerId.startsWith(WALK_IN_CUSTOMER_PREFIX));
+}
+
+export function createWalkInCustomerId(): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${WALK_IN_CUSTOMER_PREFIX}${Date.now().toString(36)}_${rand}`;
+}
+
 /**
  * Finds all unpaid or partially paid bills for a given customer that have not already been
  * carried forward into another active bill.
@@ -433,7 +444,7 @@ export function getCustomerPendingBills(
   customerId: string,
   excludeBillId?: string
 ): Bill[] {
-  if (!customerId) return [];
+  if (!customerId || isWalkInCustomerId(customerId)) return [];
   const carriedMap = getCarriedForwardBillMap(bills, excludeBillId);
   return bills
     .filter(

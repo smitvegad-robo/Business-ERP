@@ -10,6 +10,7 @@ import {
   calculateBillTotals,
   computeComplaintSummary,
   computeKpiSummary,
+  createWalkInCustomerId,
   formatInvoiceAmount,
   formatInvoiceDate,
   formatPaymentMethodLabel,
@@ -23,6 +24,7 @@ import {
   getCustomerPendingBills,
   getEffectiveBillPayments,
   isPresetPaymentReceiver,
+  isWalkInCustomerId,
   MANUAL_RECEIVER_OPTION,
   MANUAL_TECHNICIAN_OPTION,
   matchPresetTechnician,
@@ -673,5 +675,20 @@ test('technician dropdown presets include Bhautik bhai and Raju bhai with manual
   assert.equal(formatTechnicianPresetLabel('Custom Tech', 'gu'), 'Custom Tech');
 });
 
+test('walk-in customer IDs are valid IDs and never collide in getCustomerPendingBills', () => {
+  const walkin1 = createWalkInCustomerId();
+  const walkin2 = createWalkInCustomerId();
+  assert.notEqual(walkin1, walkin2);
+  assert.equal(isWalkInCustomerId(walkin1), true);
+  assert.equal(isWalkInCustomerId('cust_kiran'), false);
+  assert.match(walkin1, /^[a-zA-Z0-9_-]+$/);
 
+  const unpaidWalkInBill = sampleBill({
+    id: 'bill_walkin_1',
+    customerId: walkin1,
+    balanceDue: 500,
+    status: 'issued',
+  });
+  assert.deepEqual(getCustomerPendingBills([unpaidWalkInBill], walkin1), []);
+});
 

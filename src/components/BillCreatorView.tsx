@@ -5,6 +5,7 @@ import type { Bill, BillLineItem, CurrencyCode, DiscountType, PaymentMethod } fr
 import {
   addDaysToIsoDate,
   calculateBillTotals,
+  createWalkInCustomerId,
   CURRENCY_META,
   formatCurrency,
   formatDisplayDate,
@@ -12,9 +13,11 @@ import {
   generateNextBillNumber,
   getCustomerPendingBills,
   getTodayIsoDate,
+  isWalkInCustomerId,
   normalizePaymentMethod,
   parsePhoneNumbers,
   roundCurrency,
+  SCHEMA_LIMITS,
   validateBillInput,
   validateCustomerInput,
 } from '../utils/billingLogic';
@@ -74,13 +77,22 @@ export function BillCreatorView({
   const defaultTermsDays = organization?.defaultPaymentTermsDays ?? 15;
   const defaultTax = organization?.defaultTaxRate ?? 0;
 
-  const initialCustomerId = editingBill?.customerId || preselectedCustomerId || customers[0]?.id || '';
+  const initialCustomerId = editingBill
+    ? isWalkInCustomerId(editingBill.customerId) ||
+      !customers.some((c) => c.id === editingBill.customerId)
+      ? ''
+      : editingBill.customerId
+    : preselectedCustomerId || '';
   const initialCustomerObj = customers.find((c) => c.id === initialCustomerId) || null;
 
   const [billNumber, setBillNumber] = useState(
     () => editingBill?.billNumber || generateNextBillNumber(defaultPrefix, bills)
   );
   const [customerId, setCustomerId] = useState(initialCustomerId);
+  const [manualCustomerName, setManualCustomerName] = useState(
+    () => (editingBill && !initialCustomerObj ? editingBill.customerName : '')
+  );
+  const [saveToDirectory, setSaveToDirectory] = useState(false);
   const [customerPhones, setCustomerPhones] = useState<string[]>(() =>
     initialPhonesFromString(editingBill ? editingBill.customerPhone : initialCustomerObj?.phone)
   );
@@ -142,7 +154,12 @@ export function BillCreatorView({
   useEffect(() => {
     if (!editingBill) return;
     setBillNumber(editingBill.billNumber);
-    setCustomerId(editingBill.customerId);
+    const matchesDirectory =
+      !isWalkInCustomerId(editingBill.customerId) &&
+      customers.some((c) => c.id === editingBill.customerId);
+    setCustomerId(matchesDirectory ? editingBill.customerId : '');
+    setManualCustomerName(matchesDirectory ? '' : editingBill.customerName || '');
+    setSaveToDirectory(false);
     setCustomerPhones(initialPhonesFromString(editingBill.customerPhone));
     setDivision(editingBill.division || resolveDefaultDivision(organization?.defaultDivision));
     setCustomerAddress(editingBill.customerAddress || '');
@@ -167,23 +184,21 @@ export function BillCreatorView({
     setManualPendingAmount(hasPrev && prevIds.length === 0 ? editingBill.previousPendingAmount ?? 0 : 0);
     setNotes(editingBill.notes);
     setError(null);
-  }, [editingBill, organization?.defaultDivision]);
+  }, [editingBill, organization?.defaultDivision, customers]);
 
   useEffect(() => {
     if (editingBill) return;
     if (preselectedCustomerId) {
       setCustomerId(preselectedCustomerId);
+      setManualCustomerName('');
+      setSaveToDirectory(false);
       const match = customers.find((c) => c.id === preselectedCustomerId);
       if (match) {
         setCustomerPhones(initialPhonesFromString(match.phone));
         setCustomerAddress(match.billingAddress || '');
       }
-    } else if (!customerId && customers.length > 0) {
-      setCustomerId(customers[0].id);
-      setCustomerPhones(initialPhonesFromString(customers[0].phone));
-      setCustomerAddress(customers[0].billingAddress || '');
     }
-  }, [editingBill, preselectedCustomerId, customers, customerId]);
+  }, [editingBill, preselectedCustomerId, customers]);
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === customerId) || null,
@@ -197,6 +212,8 @@ export function BillCreatorView({
     setManualPendingAmount(0);
     const match = customers.find((c) => c.id === nextCustomerId);
     if (match) {
+      setManualCustomerName('');
+      setSaveToDirectory(false);
       setCustomerPhones(initialPhonesFromString(match.phone));
       setCustomerAddress(match.billingAddress || '');
     } else {
@@ -406,6 +423,8 @@ export function BillCreatorView({
         taxId: '',
       });
       setCustomerId(created.id);
+      setManualCustomerName('');
+      setSaveToDirectory(false);
       setCustomerPhones(initialPhonesFromString(created.phone));
       setCustomerAddress(created.billingAddress || '');
       setQcName('');
@@ -421,14 +440,37 @@ export function BillCreatorView({
 
   const handleSubmit = async (status: 'draft' | 'issued', autoDownloadPdf: boolean = false) => {
     setError(null);
+    const cleanManualName = manualCustomerName.trim();
     const customerLabel = selectedCustomer
       ? selectedCustomer.company
         ? `${selectedCustomer.name} · ${selectedCustomer.company}`
         : selectedCustomer.name
-      : editingBill?.customerName || '';
+      : cleanManualName;
 
-    const resolvedCustomerId = selectedCustomer?.id || editingBill?.customerId || '';
+    let resolvedCustomerId = selectedCustomer
+      ? selectedCustomer.id
+      : editingBill?.customerId || createWalkInCustomerId();
     const resolvedCustomerEmail = selectedCustomer?.email ?? editingBill?.customerEmail ?? '';
+
+    if (!customerLabel) {
+      setError('Enter a customer name or select a customer from your directory.');
+      return;
+    }
+
+    if (!selectedCustomer && saveToDirectory) {
+      const custErr = validateCustomerInput({
+        name: cleanManualName,
+        company: '',
+        email: '',
+        phone: formattedCustomerPhones,
+        billingAddress: customerAddress,
+        taxId: '',
+      });
+      if (custErr) {
+        setError(custErr);
+        return;
+      }
+    }
 
     const validationErr = validateBillInput({
       billNumber,
@@ -448,6 +490,17 @@ export function BillCreatorView({
 
     setSubmitting(true);
     try {
+      if (!selectedCustomer && saveToDirectory) {
+        const savedCustomer = await createCustomer({
+          name: cleanManualName,
+          company: '',
+          email: '',
+          phone: formattedCustomerPhones,
+          billingAddress: customerAddress,
+          taxId: '',
+        });
+        resolvedCustomerId = savedCustomer.id;
+      }
       const payload = {
         billNumber,
         customerId: resolvedCustomerId,
@@ -574,7 +627,7 @@ export function BillCreatorView({
               onChange={(e) => handleCustomerSelect(e.target.value)}
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
-              <option value="">{tr('Select a customer...')}</option>
+              <option value="">{t('complaints.walkInOption')}</option>
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>
                   {tr(c.name)}
@@ -582,6 +635,41 @@ export function BillCreatorView({
                 </option>
               ))}
             </select>
+
+            {!selectedCustomer && (
+              <div className="mt-3 space-y-2">
+                <div>
+                  <label htmlFor="bill-customer-name" className="block text-xs font-medium text-slate-700 mb-1">
+                    {t('complaints.customerNameLabel')}
+                  </label>
+                  <input
+                    id="bill-customer-name"
+                    data-testid="bill-customer-name-input"
+                    type="text"
+                    required
+                    maxLength={SCHEMA_LIMITS.customerNameMax}
+                    value={manualCustomerName}
+                    onChange={(e) => setManualCustomerName(e.target.value)}
+                    placeholder={t('complaints.customerNamePlaceholder')}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+                <label
+                  htmlFor="save-to-directory-checkbox"
+                  className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none"
+                >
+                  <input
+                    id="save-to-directory-checkbox"
+                    data-testid="save-to-directory-checkbox"
+                    type="checkbox"
+                    checked={saveToDirectory}
+                    onChange={(e) => setSaveToDirectory(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                  />
+                  <span><TText text="Save as repeat customer in directory" /></span>
+                </label>
+              </div>
+            )}
           </div>
 
           {showQuickCustomer && (
@@ -1273,7 +1361,7 @@ export function BillCreatorView({
             billNumber: billNumber || '113',
             customerName: selectedCustomer
               ? selectedCustomer.name
-              : editingBill?.customerName || tr('Select a customer'),
+              : manualCustomerName.trim() || editingBill?.customerName || tr('Walk-in Customer'),
             customerPhone: formattedCustomerPhones,
             customerAddress,
             division,

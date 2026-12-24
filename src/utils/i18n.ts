@@ -42,6 +42,8 @@ const EN_STRINGS = {
   'nav.teamSettings': 'Team & Settings',
   'nav.settings': 'Settings',
   'nav.erpSuiteModules': 'ERP Suite Modules',
+  'nav.otherBusiness': 'Other Business',
+  'nav.stone': 'Stone',
   'nav.moduleRoadmap': 'Module Roadmap',
   'nav.liveWorkspace': 'Shared Cloud DB · Live',
   'nav.signOut': 'Sign Out',
@@ -71,6 +73,8 @@ const EN_STRINGS = {
   'view.settings.breadcrumb': 'Priya Electricals / Settings',
   'view.roadmap.title': 'ERP Module Roadmap',
   'view.roadmap.breadcrumb': 'Priya Electricals / Suite Plan',
+  'view.stone.title': 'Stone Business',
+  'view.stone.breadcrumb': 'Other Business / Stone Dashboard',
 
   // Common Labels & Actions
   'common.all': 'All',
@@ -366,6 +370,8 @@ const HI_STRINGS: Record<TranslationKey, string> = {
   'nav.teamSettings': 'टीम और सेटिंग्स',
   'nav.settings': 'सेटिंग्स',
   'nav.erpSuiteModules': 'ईआरपी मॉड्यूल',
+  'nav.otherBusiness': 'अन्य व्यवसाय',
+  'nav.stone': 'स्टोन',
   'nav.moduleRoadmap': 'मॉड्यूल रोडमैप',
   'nav.liveWorkspace': 'शेयर्ड क्लाउड डेटाबेस · लाइव',
   'nav.signOut': 'साइन आउट',
@@ -395,6 +401,8 @@ const HI_STRINGS: Record<TranslationKey, string> = {
   'view.settings.breadcrumb': 'प्रिया इलेक्ट्रिकल्स / सेटिंग्स',
   'view.roadmap.title': 'ईआरपी मॉड्यूल रोडमैप',
   'view.roadmap.breadcrumb': 'प्रिया इलेक्ट्रिकल्स / योजना',
+  'view.stone.title': 'स्टोन व्यवसाय',
+  'view.stone.breadcrumb': 'अन्य व्यवसाय / स्टोन डैशबोर्ड',
 
   // Common Labels & Actions
   'common.all': 'सभी',
@@ -688,6 +696,8 @@ const GU_STRINGS: Record<TranslationKey, string> = {
   'nav.teamSettings': 'ટીમ અને સેટિંગ્સ',
   'nav.settings': 'સેટિંગ્સ',
   'nav.erpSuiteModules': 'ઇઆરપી મોડ્યુલ્સ',
+  'nav.otherBusiness': 'અન્ય વ્યવસાય',
+  'nav.stone': 'સ્ટોન',
   'nav.moduleRoadmap': 'મોડ્યુલ રોડમેપ',
   'nav.liveWorkspace': 'શેર્ડ ક્લાઉડ ડેટાબેઝ · લાઇવ',
   'nav.signOut': 'સાઇન આઉટ',
@@ -717,6 +727,8 @@ const GU_STRINGS: Record<TranslationKey, string> = {
   'view.settings.breadcrumb': 'પ્રિયા ઇલેક્ટ્રિકલ્સ / સેટિંગ્સ',
   'view.roadmap.title': 'ઇઆરપી મોડ્યુલ રોડમેપ',
   'view.roadmap.breadcrumb': 'પ્રિયા ઇલેક્ટ્રિકલ્સ / યોજના',
+  'view.stone.title': 'સ્ટોન વ્યવસાય',
+  'view.stone.breadcrumb': 'અન્ય વ્યવસાય / સ્ટોન ડેશબોર્ડ',
 
   // Common Labels & Actions
   'common.all': 'બધા',

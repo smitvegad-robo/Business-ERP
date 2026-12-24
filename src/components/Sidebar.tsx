@@ -2,6 +2,7 @@ import {
   BellRing,
   FilePlus2,
   FileText,
+  Gem,
   Layers,
   LayoutDashboard,
   LogOut,
@@ -147,6 +148,32 @@ export function Sidebar({
             );
           })}
         </div>
+
+        {canAccessView('stone', currentUserRole, currentUserPermissions) && (
+          <div className="pt-4 border-t border-slate-100 space-y-1">
+            <p className="px-2.5 pb-1 text-xs font-medium text-slate-400">
+              {t('nav.otherBusiness')}
+            </p>
+            <button
+              type="button"
+              onClick={() => handleNav('stone')}
+              aria-current={activeView === 'stone' ? 'page' : undefined}
+              className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                activeView === 'stone'
+                  ? 'bg-blue-50 text-blue-700'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Gem
+                  className={`w-4 h-4 shrink-0 ${activeView === 'stone' ? 'text-blue-700' : 'text-slate-400'}`}
+                  aria-hidden="true"
+                />
+                <span className="truncate">{t('nav.stone')}</span>
+              </span>
+            </button>
+          </div>
+        )}
 
         {currentUserRole === 'admin' && (
           <div className="pt-4 border-t border-slate-100 space-y-1">

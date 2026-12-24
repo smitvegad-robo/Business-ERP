@@ -8,6 +8,7 @@ export const FULL_ADMIN_PERMISSIONS: UserPermissions = {
   complaintsViewAmounts: true,
   reminders: true,
   customers: true,
+  stone: true,
 };
 
 export const DEFAULT_STAFF_PERMISSIONS: UserPermissions = {
@@ -18,6 +19,7 @@ export const DEFAULT_STAFF_PERMISSIONS: UserPermissions = {
   complaintsViewAmounts: true,
   reminders: true,
   customers: true,
+  stone: false,
 };
 
 export const BILLING_STAFF_PERMISSIONS: UserPermissions = {
@@ -28,6 +30,7 @@ export const BILLING_STAFF_PERMISSIONS: UserPermissions = {
   complaintsViewAmounts: false,
   reminders: true,
   customers: true,
+  stone: false,
 };
 
 export const TECHNICIAN_PERMISSIONS: UserPermissions = {
@@ -38,6 +41,7 @@ export const TECHNICIAN_PERMISSIONS: UserPermissions = {
   complaintsViewAmounts: false,
   reminders: false,
   customers: false,
+  stone: false,
 };
 
 export interface PermissionDefinition {
@@ -84,6 +88,11 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     label: 'Customers Directory',
     description: 'View, add, and update customer contact profiles',
   },
+  {
+    key: 'stone',
+    label: 'Stone Business Dashboard',
+    description: 'View Stone sales, purchases, wholesale clients, and add/edit client entries',
+  },
 ];
 
 export function normalizePermissions(raw?: Partial<UserPermissions> | null): UserPermissions {
@@ -96,6 +105,7 @@ export function normalizePermissions(raw?: Partial<UserPermissions> | null): Use
     complaintsViewAmounts: complaintsEnabled && Boolean(raw?.complaintsViewAmounts),
     reminders: Boolean(raw?.reminders),
     customers: Boolean(raw?.customers),
+    stone: Boolean(raw?.stone),
   };
 }
 
@@ -135,7 +145,8 @@ function arePermissionsEqual(a: UserPermissions, b: UserPermissions): boolean {
     a.complaints === b.complaints &&
     a.complaintsViewAmounts === b.complaintsViewAmounts &&
     a.reminders === b.reminders &&
-    a.customers === b.customers
+    a.customers === b.customers &&
+    Boolean(a.stone) === Boolean(b.stone)
   );
 }
 
@@ -168,6 +179,8 @@ export function canAccessView(
       return permissions.reminders;
     case 'customers':
       return permissions.customers;
+    case 'stone':
+      return Boolean(permissions.stone);
     case 'team':
       return true; // Settings view stays accessible for theme & own permission summary
     case 'roadmap':
@@ -186,6 +199,7 @@ export function getDefaultAllowedView(role: UserRole, permissions: UserPermissio
     'inventory',
     'reminders',
     'customers',
+    'stone',
     'team',
   ];
   for (const view of ordered) {
@@ -234,6 +248,7 @@ export function summarizeMemberPermissions(role: UserRole, permissions: UserPerm
   }
   if (permissions.reminders) labels.push('Reminders');
   if (permissions.customers) labels.push('Customers');
+  if (permissions.stone) labels.push('Stone');
 
   return labels.length > 0 ? labels.join(', ') : 'Settings Only';
 }
@@ -247,5 +262,6 @@ export function getCollectionReadAccess(role: UserRole, permissions: UserPermiss
     canReadComplaints: resolved.complaints,
     // Inventory items are readable by complaints/bills users so part replacement & sales auto-sync work seamlessly
     canReadInventory: resolved.inventory || resolved.bills || resolved.complaints,
+    canReadStone: role === 'admin' || Boolean(resolved.stone),
   };
 }

@@ -83,7 +83,9 @@ service cloud.firestore {
       return isOrgAdmin(orgId) || (
         isOrgMember(orgId) && (
           !('permissions' in memberData(orgId)) ||
-          (memberData(orgId).permissions is map && memberData(orgId).permissions[permKey] == true)
+          (memberData(orgId).permissions is map &&
+            permKey in memberData(orgId).permissions &&
+            memberData(orgId).permissions[permKey] == true)
         )
       );
     }
@@ -96,7 +98,7 @@ service cloud.firestore {
         ]) &&
         perms.keys().hasOnly([
           'overview', 'bills', 'inventory', 'complaints',
-          'complaintsViewAmounts', 'reminders', 'customers'
+          'complaintsViewAmounts', 'reminders', 'customers', 'stone'
         ]) &&
         perms.overview is bool &&
         perms.bills is bool &&
@@ -104,7 +106,8 @@ service cloud.firestore {
         perms.complaints is bool &&
         perms.complaintsViewAmounts is bool &&
         perms.reminders is bool &&
-        perms.customers is bool;
+        perms.customers is bool &&
+        (!('stone' in perms) || perms.stone is bool);
     }
 
     // -------------------------------------------------------------------------
@@ -360,6 +363,65 @@ service cloud.firestore {
         data.quantity is number && data.quantity >= 0 && data.quantity <= 1000000 &&
         data.lowStockThreshold is number && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 1000000 &&
         isValidCurrency(data.currency) &&
+        isBoundedString(data.notes, 500) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStoneClient(data, orgId) {
+      return data.keys().hasAll([
+          'orgId', 'name', 'company', 'code', 'clientType', 'phone',
+          'notes', 'isFixed', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgId', 'name', 'company', 'code', 'clientType', 'phone',
+          'notes', 'isFixed', 'openingBalance', 'openingBalanceType',
+          'openingSales', 'openingPurchases', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        isNonEmptyString(data.name, 120) &&
+        isBoundedString(data.company, 120) &&
+        isBoundedString(data.code, 24) &&
+        data.clientType is string && data.clientType in ['both', 'customer', 'supplier'] &&
+        isBoundedString(data.phone, 120) &&
+        isBoundedString(data.notes, 500) &&
+        data.isFixed is bool &&
+        (!('openingBalance' in data) || (data.openingBalance is number && data.openingBalance >= 0 && data.openingBalance <= 1000000000)) &&
+        (!('openingBalanceType' in data) || (data.openingBalanceType is string && data.openingBalanceType in ['receivable', 'payable'])) &&
+        (!('openingSales' in data) || (data.openingSales is number && data.openingSales >= 0 && data.openingSales <= 1000000000)) &&
+        (!('openingPurchases' in data) || (data.openingPurchases is number && data.openingPurchases >= 0 && data.openingPurchases <= 1000000000)) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStoneTransaction(data, orgId) {
+      return data.keys().hasAll([
+          'orgId', 'clientId', 'clientName', 'clientCompany', 'clientCode',
+          'type', 'date', 'quantity', 'unit', 'rate', 'totalAmount',
+          'paymentStatus', 'amountPaid', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orgId', 'clientId', 'clientName', 'clientCompany', 'clientCode',
+          'type', 'date', 'quantity', 'unit', 'rate', 'totalAmount',
+          'paymentStatus', 'amountPaid', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        isValidId(data.clientId) &&
+        isNonEmptyString(data.clientName, 120) &&
+        isBoundedString(data.clientCompany, 120) &&
+        isBoundedString(data.clientCode, 24) &&
+        data.type is string && data.type in ['sale', 'purchase'] &&
+        isValidDateString(data.date) &&
+        data.quantity is number && data.quantity >= 0 && data.quantity <= 10000000 &&
+        isBoundedString(data.unit, 24) &&
+        data.rate is number && data.rate >= 0 && data.rate <= 1000000000 &&
+        data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1000000000 &&
+        data.paymentStatus is string && data.paymentStatus in ['paid', 'partial', 'unpaid'] &&
+        data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 1000000000 && data.amountPaid <= data.totalAmount + 0.01 &&
         isBoundedString(data.notes, 500) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
@@ -809,6 +871,65 @@ service cloud.firestore {
             )
           );
         allow delete: if isVerifiedUser() && isValidId(orgId) && isValidId(itemId) && isOrgAdmin(orgId);
+      }
+
+      // 3g. Stone Wholesale Clients (/organizations/{orgId}/stoneClients/{clientId})
+      match /stoneClients/{clientId} {
+        allow get: if isVerifiedUser() && isValidId(orgId) && isValidId(clientId) && hasPermission(orgId, 'stone');
+        allow list: if isVerifiedUser() && isValidId(orgId) && hasPermission(orgId, 'stone') && existing().orgId == orgId;
+        allow create: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(clientId) &&
+          isValidStoneClient(incoming(), orgId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasPermission(orgId, 'stone');
+        allow update: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(clientId) &&
+          isValidStoneClient(incoming(), orgId) &&
+          incoming().orgId == existing().orgId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasPermission(orgId, 'stone') &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'company', 'code', 'clientType', 'phone', 'notes', 'isFixed',
+            'openingBalance', 'openingBalanceType', 'openingSales', 'openingPurchases',
+            'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser() && isValidId(orgId) && isValidId(clientId) && isOrgAdmin(orgId);
+      }
+
+      // 3h. Stone Sales & Purchases (/organizations/{orgId}/stoneTransactions/{txId})
+      match /stoneTransactions/{txId} {
+        allow get: if isVerifiedUser() && isValidId(orgId) && isValidId(txId) && hasPermission(orgId, 'stone');
+        allow list: if isVerifiedUser() && isValidId(orgId) && hasPermission(orgId, 'stone') && existing().orgId == orgId;
+        allow create: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(txId) &&
+          isValidStoneTransaction(incoming(), orgId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasPermission(orgId, 'stone') &&
+          existsAfter(/databases/$(database)/documents/organizations/$(orgId)/stoneClients/$(incoming().clientId));
+        allow update: if isVerifiedUser() &&
+          isValidId(orgId) &&
+          isValidId(txId) &&
+          isValidStoneTransaction(incoming(), orgId) &&
+          incoming().orgId == existing().orgId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasPermission(orgId, 'stone') &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'clientId', 'clientName', 'clientCompany', 'clientCode',
+            'type', 'date', 'quantity', 'unit', 'rate', 'totalAmount',
+            'paymentStatus', 'amountPaid', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser() && isValidId(orgId) && isValidId(txId) && isOrgAdmin(orgId);
       }
     }
   }

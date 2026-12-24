@@ -52,6 +52,12 @@ import type {
   ReminderChannel,
   ReminderStatus,
   ReminderTone,
+  StoneClient,
+  StoneClientType,
+  StoneOpeningBalanceType,
+  StonePaymentStatus,
+  StoneTransaction,
+  StoneTransactionType,
   ThemePreference,
   UserPermissions,
   UserRole,
@@ -84,6 +90,12 @@ import {
   roundQuantity,
   validateInventoryItemInput,
 } from '../utils/inventoryLogic';
+import {
+  mergeStoneClients,
+  normalizeStonePaymentAmounts,
+  validateStoneClientInput,
+  validateStoneTransactionInput,
+} from '../utils/stoneLogic';
 import {
   clearLoginRateLimit,
   type ErpBackupSnapshot,
@@ -272,6 +284,42 @@ export interface CreateInventoryItemPayload {
   notes: string;
 }
 
+export interface SaveStoneClientPayload {
+  id?: string;
+  name: string;
+  company: string;
+  code: string;
+  clientType: StoneClientType;
+  phone: string;
+  notes: string;
+  isFixed?: boolean;
+  openingBalance?: number;
+  openingBalanceType?: StoneOpeningBalanceType;
+  openingSales?: number;
+  openingPurchases?: number;
+}
+
+export interface StoneOpeningBalanceBulkEntry {
+  clientId: string;
+  openingBalance: number;
+  openingBalanceType: StoneOpeningBalanceType;
+  openingSales: number;
+  openingPurchases: number;
+}
+
+export interface SaveStoneTransactionPayload {
+  clientId: string;
+  type: StoneTransactionType;
+  date: string;
+  quantity: number;
+  unit: string;
+  rate: number;
+  totalAmount: number;
+  paymentStatus: StonePaymentStatus;
+  amountPaid: number;
+  notes: string;
+}
+
 interface ErpContextValue {
   mode: WorkspaceMode;
   user: ErpUser | null;
@@ -284,6 +332,8 @@ interface ErpContextValue {
   reminders: PaymentReminder[];
   complaints: Complaint[];
   inventory: InventoryItem[];
+  stoneClients: StoneClient[];
+  stoneTransactions: StoneTransaction[];
   theme: ThemePreference;
   setTheme: (pref: ThemePreference) => void;
   language: LanguageCode;
@@ -329,6 +379,15 @@ interface ErpContextValue {
   updateInventoryItem: (existingItem: InventoryItem, payload: CreateInventoryItemPayload) => Promise<InventoryItem>;
   adjustInventoryStock: (item: InventoryItem, delta: number) => Promise<void>;
   deleteInventoryItem: (itemId: string) => Promise<void>;
+  saveStoneClient: (payload: SaveStoneClientPayload) => Promise<StoneClient>;
+  saveStoneOpeningBalancesBulk: (entries: StoneOpeningBalanceBulkEntry[]) => Promise<number>;
+  deleteStoneClient: (clientId: string) => Promise<void>;
+  createStoneTransaction: (payload: SaveStoneTransactionPayload) => Promise<StoneTransaction>;
+  updateStoneTransaction: (
+    existingTx: StoneTransaction,
+    payload: SaveStoneTransactionPayload
+  ) => Promise<StoneTransaction>;
+  deleteStoneTransaction: (txId: string) => Promise<void>;
   updateOrganization: (patch: Partial<Organization>) => Promise<void>;
   inviteMember: (email: string, role: UserRole, permissions?: UserPermissions) => Promise<OrgInvite | null>;
   updateMemberPermissions: (memberUid: string, role: UserRole, permissions: UserPermissions) => Promise<void>;
@@ -353,6 +412,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const [reminders, setReminders] = useState<PaymentReminder[]>([]);
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
+  const [rawStoneClients, setRawStoneClients] = useState<StoneClient[]>([]);
+  const [stoneTransactions, setStoneTransactions] = useState<StoneTransaction[]>([]);
   const [theme, setThemeState] = useState<ThemePreference>(() => getStoredTheme());
   const [language, setLanguageState] = useState<LanguageCode>(() => getStoredLanguage());
   const [isBusy, setIsBusy] = useState(false);
@@ -582,6 +643,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     setReminders([]);
     setComplaints([]);
     setInventory([]);
+    setRawStoneClients([]);
+    setStoneTransactions([]);
     setToastMessage(null);
     purgeClientErpStorage();
   }, []);
@@ -1371,6 +1434,98 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       setInventory([]);
     }
 
+    if (collectionReadAccess.canReadStone) {
+      const stoneClientsPath = `${orgPath}/stoneClients`;
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'organizations', activeOrgId, 'stoneClients'),
+            where('orgId', '==', activeOrgId),
+            limit(200)
+          ),
+          (snap) => {
+            const list: StoneClient[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              const clientType: StoneClientType =
+                d.clientType === 'customer' || d.clientType === 'supplier' ? d.clientType : 'both';
+              return {
+                id: docSnap.id,
+                orgId: String(d.orgId || activeOrgId),
+                name: String(d.name || ''),
+                company: String(d.company || ''),
+                code: String(d.code || ''),
+                clientType,
+                phone: String(d.phone || ''),
+                notes: String(d.notes || ''),
+                isFixed: Boolean(d.isFixed),
+                openingBalance: Math.max(0, Number(d.openingBalance) || 0),
+                openingBalanceType:
+                  d.openingBalanceType === 'payable' ? 'payable' : 'receivable',
+                openingSales: Math.max(0, Number(d.openingSales) || 0),
+                openingPurchases: Math.max(0, Number(d.openingPurchases) || 0),
+                createdBy: String(d.createdBy || ''),
+                createdAt: tsToIso(d.createdAt),
+                updatedAt: tsToIso(d.updatedAt),
+              };
+            });
+            setRawStoneClients(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, stoneClientsPath)
+        )
+      );
+
+      const stoneTxPath = `${orgPath}/stoneTransactions`;
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'organizations', activeOrgId, 'stoneTransactions'),
+            where('orgId', '==', activeOrgId),
+            limit(500)
+          ),
+          (snap) => {
+            const list: StoneTransaction[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              const type: StoneTransactionType = d.type === 'purchase' ? 'purchase' : 'sale';
+              const paymentStatus: StonePaymentStatus =
+                d.paymentStatus === 'partial' || d.paymentStatus === 'unpaid'
+                  ? d.paymentStatus
+                  : 'paid';
+              return {
+                id: docSnap.id,
+                orgId: String(d.orgId || activeOrgId),
+                clientId: String(d.clientId || ''),
+                clientName: String(d.clientName || ''),
+                clientCompany: String(d.clientCompany || ''),
+                clientCode: String(d.clientCode || ''),
+                type,
+                date: String(d.date || getTodayIsoDate()),
+                quantity: Number(d.quantity ?? 0),
+                unit: String(d.unit || 'pcs'),
+                rate: Number(d.rate ?? 0),
+                totalAmount: Number(d.totalAmount ?? 0),
+                paymentStatus,
+                amountPaid: Number(d.amountPaid ?? 0),
+                notes: String(d.notes || ''),
+                createdBy: String(d.createdBy || ''),
+                createdAt: tsToIso(d.createdAt),
+                updatedAt: tsToIso(d.updatedAt),
+              };
+            });
+            list.sort((a, b) => {
+              const dateCmp = b.date.localeCompare(a.date);
+              if (dateCmp !== 0) return dateCmp;
+              return (b.createdAt || '').localeCompare(a.createdAt || '');
+            });
+            setStoneTransactions(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, stoneTxPath)
+        )
+      );
+    } else {
+      setRawStoneClients([]);
+      setStoneTransactions([]);
+    }
+
     return () => {
       for (const unsub of unsubs) {
         unsub();
@@ -1386,6 +1541,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     collectionReadAccess.canReadReminders,
     collectionReadAccess.canReadComplaints,
     collectionReadAccess.canReadInventory,
+    collectionReadAccess.canReadStone,
   ]);
 
   const signInWithEmail = useCallback(async (rawEmail: string, password: string) => {
@@ -2521,6 +2677,364 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     [activeOrgId, showToast]
   );
 
+  const stoneClients = useMemo(
+    () => mergeStoneClients(rawStoneClients, activeOrgId || ''),
+    [rawStoneClients, activeOrgId]
+  );
+
+  const saveStoneClient = useCallback(
+    async (payload: SaveStoneClientPayload): Promise<StoneClient> => {
+      if (!activeOrgId || !user) throw new Error('Workspace not ready.');
+      const validationErr = validateStoneClientInput(payload);
+      if (validationErr) throw new Error(validationErr);
+
+      const clientId = payload.id && payload.id.trim() ? payload.id.trim() : makeSafeId('stone_c');
+      const existingSaved = rawStoneClients.find((c) => c.id === clientId);
+      const clientType: StoneClientType =
+        payload.clientType === 'customer' || payload.clientType === 'supplier'
+          ? payload.clientType
+          : 'both';
+      const openingBalanceType: StoneOpeningBalanceType =
+        (payload.openingBalanceType ?? existingSaved?.openingBalanceType) === 'payable'
+          ? 'payable'
+          : 'receivable';
+      const openingBalance = roundCurrency(
+        Math.max(0, Number(payload.openingBalance ?? existingSaved?.openingBalance ?? 0) || 0)
+      );
+      const openingSales = roundCurrency(
+        Math.max(0, Number(payload.openingSales ?? existingSaved?.openingSales ?? 0) || 0)
+      );
+      const openingPurchases = roundCurrency(
+        Math.max(0, Number(payload.openingPurchases ?? existingSaved?.openingPurchases ?? 0) || 0)
+      );
+      const patch = {
+        name: sanitizeText(payload.name, 120),
+        company: sanitizeText(payload.company, 120),
+        code: sanitizeText(payload.code, 24),
+        clientType,
+        phone: sanitizeText(payload.phone, 120),
+        notes: sanitizeMultilineText(payload.notes, 500),
+        isFixed: existingSaved ? existingSaved.isFixed : Boolean(payload.isFixed),
+        openingBalance,
+        openingBalanceType,
+        openingSales,
+        openingPurchases,
+      };
+
+      const nowIso = new Date().toISOString();
+      const path = `organizations/${activeOrgId}/stoneClients/${clientId}`;
+      try {
+        if (existingSaved) {
+          await updateDoc(doc(db, 'organizations', activeOrgId, 'stoneClients', clientId), {
+            ...patch,
+            updatedAt: serverTimestamp(),
+          });
+          showToast(`Updated Stone client "${patch.name}".`);
+          return {
+            ...existingSaved,
+            ...patch,
+            updatedAt: nowIso,
+          };
+        }
+        const fullDoc = {
+          orgId: activeOrgId,
+          ...patch,
+          createdBy: user.uid,
+        };
+        await setDoc(doc(db, 'organizations', activeOrgId, 'stoneClients', clientId), {
+          ...fullDoc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Saved Stone client "${patch.name}".`);
+        return {
+          id: clientId,
+          ...fullDoc,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      } catch (err) {
+        handleFirestoreError(err, existingSaved ? OperationType.UPDATE : OperationType.CREATE, path);
+      }
+    },
+    [activeOrgId, user, rawStoneClients, showToast]
+  );
+
+  const saveStoneOpeningBalancesBulk = useCallback(
+    async (entries: StoneOpeningBalanceBulkEntry[]): Promise<number> => {
+      if (!activeOrgId || !user) throw new Error('Workspace not ready.');
+      const batch = writeBatch(db);
+      let changeCount = 0;
+
+      for (const entry of entries) {
+        const client = stoneClients.find((c) => c.id === entry.clientId);
+        if (!client) continue;
+
+        const openingBalance = roundCurrency(Math.max(0, Number(entry.openingBalance) || 0));
+        const openingBalanceType: StoneOpeningBalanceType =
+          entry.openingBalanceType === 'payable' ? 'payable' : 'receivable';
+        const openingSales = roundCurrency(Math.max(0, Number(entry.openingSales) || 0));
+        const openingPurchases = roundCurrency(Math.max(0, Number(entry.openingPurchases) || 0));
+
+        if (
+          !Number.isFinite(openingBalance) ||
+          openingBalance > 1_000_000_000 ||
+          !Number.isFinite(openingSales) ||
+          openingSales > 1_000_000_000 ||
+          !Number.isFinite(openingPurchases) ||
+          openingPurchases > 1_000_000_000
+        ) {
+          throw new Error(`Invalid opening balance for "${client.name}".`);
+        }
+
+        const existingSaved = rawStoneClients.find((c) => c.id === client.id);
+        const prevBalance = roundCurrency(Math.max(0, Number(client.openingBalance) || 0));
+        const prevType: StoneOpeningBalanceType =
+          client.openingBalanceType === 'payable' ? 'payable' : 'receivable';
+        const prevSales = roundCurrency(Math.max(0, Number(client.openingSales) || 0));
+        const prevPurchases = roundCurrency(Math.max(0, Number(client.openingPurchases) || 0));
+
+        const unchanged =
+          prevBalance === openingBalance &&
+          prevType === openingBalanceType &&
+          prevSales === openingSales &&
+          prevPurchases === openingPurchases;
+        if (unchanged) continue;
+
+        const ref = doc(db, 'organizations', activeOrgId, 'stoneClients', client.id);
+        if (existingSaved) {
+          batch.update(ref, {
+            openingBalance,
+            openingBalanceType,
+            openingSales,
+            openingPurchases,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(ref, {
+            orgId: activeOrgId,
+            name: sanitizeText(client.name, 120),
+            company: sanitizeText(client.company, 120),
+            code: sanitizeText(client.code, 24),
+            clientType: client.clientType,
+            phone: sanitizeText(client.phone, 120),
+            notes: sanitizeMultilineText(client.notes, 500),
+            isFixed: Boolean(client.isFixed),
+            openingBalance,
+            openingBalanceType,
+            openingSales,
+            openingPurchases,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        changeCount += 1;
+      }
+
+      if (changeCount === 0) {
+        showToast('No opening balance changes to save.');
+        return 0;
+      }
+
+      const path = `organizations/${activeOrgId}/stoneClients`;
+      try {
+        await batch.commit();
+        showToast(`Saved opening balances for ${changeCount} client${changeCount === 1 ? '' : 's'}.`);
+        return changeCount;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      }
+    },
+    [activeOrgId, user, stoneClients, rawStoneClients, showToast]
+  );
+
+  const deleteStoneClient = useCallback(
+    async (clientId: string): Promise<void> => {
+      if (!activeOrgId) return;
+      const existingSaved = rawStoneClients.find((c) => c.id === clientId);
+      if (!existingSaved) {
+        showToast('Fixed wholesale clients cannot be deleted.');
+        return;
+      }
+      const path = `organizations/${activeOrgId}/stoneClients/${clientId}`;
+      try {
+        await deleteDoc(doc(db, 'organizations', activeOrgId, 'stoneClients', clientId));
+        showToast(`Removed Stone client "${existingSaved.name}".`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [activeOrgId, rawStoneClients, showToast]
+  );
+
+  const createStoneTransaction = useCallback(
+    async (payload: SaveStoneTransactionPayload): Promise<StoneTransaction> => {
+      if (!activeOrgId || !user) throw new Error('Workspace not ready.');
+      const validationErr = validateStoneTransactionInput(payload);
+      if (validationErr) throw new Error(validationErr);
+
+      const client = stoneClients.find((c) => c.id === payload.clientId);
+      if (!client) throw new Error('Selected Stone client was not found.');
+
+      const totalAmount = roundCurrency(Math.max(0, Number(payload.totalAmount) || 0));
+      const { paymentStatus, amountPaid } = normalizeStonePaymentAmounts(
+        totalAmount,
+        payload.paymentStatus,
+        payload.amountPaid
+      );
+      const txId = makeSafeId('stone_tx');
+      const txDoc = {
+        orgId: activeOrgId,
+        clientId: client.id,
+        clientName: sanitizeText(client.name, 120),
+        clientCompany: sanitizeText(client.company, 120),
+        clientCode: sanitizeText(client.code, 24),
+        type: (payload.type === 'purchase' ? 'purchase' : 'sale') as StoneTransactionType,
+        date: payload.date.trim(),
+        quantity: roundQuantity(Math.min(10_000_000, Math.max(0, Number(payload.quantity) || 0))),
+        unit: sanitizeText(payload.unit, 24) || 'pcs',
+        rate: roundCurrency(Math.max(0, Number(payload.rate) || 0)),
+        totalAmount,
+        paymentStatus,
+        amountPaid,
+        notes: sanitizeMultilineText(payload.notes, 500),
+        createdBy: user.uid,
+      };
+
+      const path = `organizations/${activeOrgId}/stoneTransactions/${txId}`;
+      try {
+        const batch = writeBatch(db);
+        const isClientPersisted = rawStoneClients.some((c) => c.id === client.id);
+        if (!isClientPersisted) {
+          batch.set(doc(db, 'organizations', activeOrgId, 'stoneClients', client.id), {
+            orgId: activeOrgId,
+            name: sanitizeText(client.name, 120),
+            company: sanitizeText(client.company, 120),
+            code: sanitizeText(client.code, 24),
+            clientType: client.clientType,
+            phone: sanitizeText(client.phone, 120),
+            notes: sanitizeMultilineText(client.notes, 500),
+            isFixed: Boolean(client.isFixed),
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        batch.set(doc(db, 'organizations', activeOrgId, 'stoneTransactions', txId), {
+          ...txDoc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        const nowIso = new Date().toISOString();
+        showToast(
+          `Logged Stone ${txDoc.type === 'sale' ? 'sale' : 'purchase'} for "${txDoc.clientName}".`
+        );
+        return {
+          id: txId,
+          ...txDoc,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [activeOrgId, user, stoneClients, rawStoneClients, showToast]
+  );
+
+  const updateStoneTransaction = useCallback(
+    async (
+      existingTx: StoneTransaction,
+      payload: SaveStoneTransactionPayload
+    ): Promise<StoneTransaction> => {
+      if (!activeOrgId || !user) throw new Error('Workspace not ready.');
+      const validationErr = validateStoneTransactionInput(payload);
+      if (validationErr) throw new Error(validationErr);
+
+      const client = stoneClients.find((c) => c.id === payload.clientId);
+      if (!client) throw new Error('Selected Stone client was not found.');
+
+      const totalAmount = roundCurrency(Math.max(0, Number(payload.totalAmount) || 0));
+      const { paymentStatus, amountPaid } = normalizeStonePaymentAmounts(
+        totalAmount,
+        payload.paymentStatus,
+        payload.amountPaid
+      );
+      const patch = {
+        clientId: client.id,
+        clientName: sanitizeText(client.name, 120),
+        clientCompany: sanitizeText(client.company, 120),
+        clientCode: sanitizeText(client.code, 24),
+        type: (payload.type === 'purchase' ? 'purchase' : 'sale') as StoneTransactionType,
+        date: payload.date.trim(),
+        quantity: roundQuantity(Math.min(10_000_000, Math.max(0, Number(payload.quantity) || 0))),
+        unit: sanitizeText(payload.unit, 24) || 'pcs',
+        rate: roundCurrency(Math.max(0, Number(payload.rate) || 0)),
+        totalAmount,
+        paymentStatus,
+        amountPaid,
+        notes: sanitizeMultilineText(payload.notes, 500),
+      };
+
+      const path = `organizations/${activeOrgId}/stoneTransactions/${existingTx.id}`;
+      try {
+        const isClientPersisted = rawStoneClients.some((c) => c.id === client.id);
+        if (!isClientPersisted) {
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'organizations', activeOrgId, 'stoneClients', client.id), {
+            orgId: activeOrgId,
+            name: sanitizeText(client.name, 120),
+            company: sanitizeText(client.company, 120),
+            code: sanitizeText(client.code, 24),
+            clientType: client.clientType,
+            phone: sanitizeText(client.phone, 120),
+            notes: sanitizeMultilineText(client.notes, 500),
+            isFixed: Boolean(client.isFixed),
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'organizations', activeOrgId, 'stoneTransactions', existingTx.id), {
+            ...patch,
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+        } else {
+          await updateDoc(doc(db, 'organizations', activeOrgId, 'stoneTransactions', existingTx.id), {
+            ...patch,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        const nowIso = new Date().toISOString();
+        showToast(`Updated Stone ${patch.type === 'sale' ? 'sale' : 'purchase'} entry.`);
+        return {
+          ...existingTx,
+          ...patch,
+          updatedAt: nowIso,
+        };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, user, stoneClients, rawStoneClients, showToast]
+  );
+
+  const deleteStoneTransaction = useCallback(
+    async (txId: string): Promise<void> => {
+      if (!activeOrgId) return;
+      const path = `organizations/${activeOrgId}/stoneTransactions/${txId}`;
+      try {
+        await deleteDoc(doc(db, 'organizations', activeOrgId, 'stoneTransactions', txId));
+        showToast('Stone entry deleted.');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [activeOrgId, showToast]
+  );
+
   const updateOrganization = useCallback(
     async (patch: Partial<Organization>): Promise<void> => {
       if (!activeOrgId || !organization) return;
@@ -2846,6 +3360,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       reminders,
       complaints,
       inventory,
+      stoneClients,
+      stoneTransactions,
       theme,
       setTheme,
       language,
@@ -2887,6 +3403,12 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       updateInventoryItem,
       adjustInventoryStock,
       deleteInventoryItem,
+      saveStoneClient,
+      saveStoneOpeningBalancesBulk,
+      deleteStoneClient,
+      createStoneTransaction,
+      updateStoneTransaction,
+      deleteStoneTransaction,
       updateOrganization,
       inviteMember,
       updateMemberPermissions,
@@ -2906,6 +3428,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       reminders,
       complaints,
       inventory,
+      stoneClients,
+      stoneTransactions,
       theme,
       setTheme,
       language,
@@ -2947,6 +3471,12 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       updateInventoryItem,
       adjustInventoryStock,
       deleteInventoryItem,
+      saveStoneClient,
+      saveStoneOpeningBalancesBulk,
+      deleteStoneClient,
+      createStoneTransaction,
+      updateStoneTransaction,
+      deleteStoneTransaction,
       updateOrganization,
       inviteMember,
       updateMemberPermissions,

@@ -15,6 +15,7 @@ import { ReminderComposerModal } from './components/ReminderComposerModal';
 import { RemindersView } from './components/RemindersView';
 import { RoadmapView } from './components/RoadmapView';
 import { Sidebar } from './components/Sidebar';
+import { StoneView } from './components/StoneView';
 import { TeamSettingsView } from './components/TeamSettingsView';
 import { TText } from './components/TText';
 import { ErpProvider, useErp } from './context/ErpContext';
@@ -32,6 +33,7 @@ const VIEW_META: Record<ActiveView, { title: string; breadcrumb: string }> = {
   reminders: { title: 'Payment Reminders', breadcrumb: 'Priya Electricals / Payment Reminders' },
   customers: { title: 'Customers', breadcrumb: 'Priya Electricals / Client Directory' },
   team: { title: 'Team & Settings', breadcrumb: 'Priya Electricals / Workspace Settings' },
+  stone: { title: 'Stone Business', breadcrumb: 'Other Business / Stone Dashboard' },
   roadmap: { title: 'ERP Module Roadmap', breadcrumb: 'Priya Electricals / Suite Plan' },
 };
 
@@ -256,6 +258,7 @@ function ErpWorkspace() {
     reminders: { title: t('view.reminders.title'), breadcrumb: t('view.reminders.breadcrumb') },
     customers: { title: t('view.customers.title'), breadcrumb: t('view.customers.breadcrumb') },
     team: { title: t('view.team.title'), breadcrumb: t('view.team.breadcrumb') },
+    stone: { title: t('view.stone.title'), breadcrumb: t('view.stone.breadcrumb') },
     roadmap: { title: t('view.roadmap.title'), breadcrumb: t('view.roadmap.breadcrumb') },
   };
 
@@ -314,7 +317,7 @@ function ErpWorkspace() {
 
           <div className="flex items-center gap-2.5 shrink-0">
             <PWAInstallButton compact />
-            {currentUserPermissions.bills && effectiveView !== 'create-bill' && (
+            {currentUserPermissions.bills && effectiveView !== 'create-bill' && effectiveView !== 'stone' && (
               <button
                 type="button"
                 onClick={() => handleOpenCreateBill()}
@@ -382,6 +385,10 @@ function ErpWorkspace() {
           )}
 
           {effectiveView === 'team' && <TeamSettingsView />}
+
+          {effectiveView === 'stone' && canAccessView('stone', currentUserRole, currentUserPermissions) && (
+            <StoneView />
+          )}
 
           {effectiveView === 'roadmap' && currentUserRole === 'admin' && (
             <RoadmapView onNavigate={handleSafeNavigate} />

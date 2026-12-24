@@ -330,6 +330,84 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StoneClient": {
+      "title": "StoneClient",
+      "description": "Wholesale client or supplier for the Stone business module with optional short code and fixed/custom indicator.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "company": { "type": "string", "maxLength": 120 },
+        "code": { "type": "string", "maxLength": 24 },
+        "clientType": { "type": "string", "enum": ["both", "customer", "supplier"] },
+        "phone": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "isFixed": { "type": "boolean" },
+        "openingBalance": { "type": "number" },
+        "openingBalanceType": { "type": "string", "enum": ["receivable", "payable"] },
+        "openingSales": { "type": "number" },
+        "openingPurchases": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgId",
+        "name",
+        "company",
+        "code",
+        "clientType",
+        "phone",
+        "notes",
+        "isFixed",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoneTransaction": {
+      "title": "StoneTransaction",
+      "description": "Stone sale or purchase entry linked to a wholesale StoneClient with quantity, rate, total, and payment status.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "clientCompany": { "type": "string", "maxLength": 120 },
+        "clientCode": { "type": "string", "maxLength": 24 },
+        "type": { "type": "string", "enum": ["sale", "purchase"] },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 24 },
+        "rate": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["paid", "partial", "unpaid"] },
+        "amountPaid": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgId",
+        "clientId",
+        "clientName",
+        "clientCompany",
+        "clientCode",
+        "type",
+        "date",
+        "quantity",
+        "unit",
+        "rate",
+        "totalAmount",
+        "paymentStatus",
+        "amountPaid",
+        "notes",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -368,6 +446,14 @@
     "/organizations/{orgId}/inventory/{itemId}": {
       "schema": { "$ref": "#/entities/InventoryItem" },
       "description": "Shared inventory catalog with stock levels automatically updated by sales bills and complaint part replacements."
+    },
+    "/organizations/{orgId}/stoneClients/{clientId}": {
+      "schema": { "$ref": "#/entities/StoneClient" },
+      "description": "Wholesale clients and suppliers for the separate Stone business dashboard."
+    },
+    "/organizations/{orgId}/stoneTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/StoneTransaction" },
+      "description": "Individual stone sales and purchase transactions linked to StoneClient profiles."
     }
   }
 }

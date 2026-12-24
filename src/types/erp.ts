@@ -24,6 +24,7 @@ export interface UserPermissions {
   complaintsViewAmounts: boolean;
   reminders: boolean;
   customers: boolean;
+  stone?: boolean;
 }
 
 export type PermissionPreset = 'admin' | 'billing_staff' | 'technician' | 'custom';
@@ -40,6 +41,7 @@ export type ActiveView =
   | 'complaints'
   | 'reminders'
   | 'customers'
+  | 'stone'
   | 'team'
   | 'roadmap';
 
@@ -225,6 +227,54 @@ export interface InventoryItem {
   quantity: number;
   lowStockThreshold: number;
   currency: CurrencyCode;
+  notes: string;
+  createdBy: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type StoneClientType = 'both' | 'customer' | 'supplier';
+
+export type StoneTransactionType = 'sale' | 'purchase';
+
+export type StonePaymentStatus = 'paid' | 'partial' | 'unpaid';
+
+export type StoneOpeningBalanceType = 'receivable' | 'payable';
+
+export interface StoneClient {
+  id: string;
+  orgId: string;
+  name: string;
+  company: string;
+  code: string;
+  clientType: StoneClientType;
+  phone: string;
+  notes: string;
+  isFixed: boolean;
+  openingBalance?: number;
+  openingBalanceType?: StoneOpeningBalanceType;
+  openingSales?: number;
+  openingPurchases?: number;
+  createdBy: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface StoneTransaction {
+  id: string;
+  orgId: string;
+  clientId: string;
+  clientName: string;
+  clientCompany: string;
+  clientCode: string;
+  type: StoneTransactionType;
+  date: string; // YYYY-MM-DD
+  quantity: number;
+  unit: string;
+  rate: number;
+  totalAmount: number;
+  paymentStatus: StonePaymentStatus;
+  amountPaid: number;
   notes: string;
   createdBy: string;
   createdAt?: string;

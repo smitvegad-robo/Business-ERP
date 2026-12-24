@@ -64,11 +64,13 @@ import {
   calculateBillTotals,
   DEFAULT_INVOICE_MOTTO,
   DEFAULT_TERMS_AND_CONDITIONS,
+  deletePaymentEntryFromBill,
   getEffectiveBillPayments,
   getTodayIsoDate,
   normalizePaymentMethod,
   roundCurrency,
   SCHEMA_LIMITS,
+  updatePaymentEntryInBill,
   validateCloseComplaintInput,
   validateComplaintInput,
 } from '../utils/billingLogic';
@@ -305,6 +307,12 @@ interface ErpContextValue {
   issueDraftBill: (bill: Bill) => Promise<void>;
   recordPayment: (bill: Bill, amount: number, details?: RecordPaymentDetails) => Promise<void>;
   updateBillPaymentDetails: (bill: Bill, details: RecordPaymentDetails) => Promise<void>;
+  updateBillPaymentEntry: (
+    bill: Bill,
+    paymentId: string,
+    patch: { amount: number; date: string; receivedBy: string; paymentMethod: PaymentMethod }
+  ) => Promise<void>;
+  deleteBillPaymentEntry: (bill: Bill, paymentId: string) => Promise<void>;
   voidBill: (bill: Bill) => Promise<void>;
   deleteBill: (billId: string) => Promise<void>;
   createCustomer: (payload: CreateCustomerPayload) => Promise<Customer>;
@@ -1935,6 +1943,80 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     [activeOrgId, showToast]
   );
 
+  const updateBillPaymentEntry = useCallback(
+    async (
+      bill: Bill,
+      paymentId: string,
+      patch: { amount: number; date: string; receivedBy: string; paymentMethod: PaymentMethod }
+    ): Promise<void> => {
+      if (!activeOrgId) return;
+      const result = updatePaymentEntryInBill(
+        bill,
+        paymentId,
+        {
+          amount: patch.amount,
+          date: patch.date,
+          receivedBy: sanitizeText(patch.receivedBy, SCHEMA_LIMITS.paymentReceivedByMax),
+          paymentMethod: normalizePaymentMethod(patch.paymentMethod),
+        },
+        organization?.reminderBeforeDays ?? 3
+      );
+      if (!result.valid) {
+        throw new Error(result.error || 'Unable to update payment entry.');
+      }
+
+      const path = `organizations/${activeOrgId}/bills/${bill.id}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId, 'bills', bill.id), {
+          amountPaid: result.amountPaid,
+          balanceDue: result.balanceDue,
+          status: result.status,
+          paymentReceivedBy: result.paymentReceivedBy,
+          paymentMethod: result.paymentMethod,
+          payments: result.payments,
+          nextReminderDate: result.nextReminderDate,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Payment entry updated on bill ${bill.billNumber}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, organization?.reminderBeforeDays, showToast]
+  );
+
+  const deleteBillPaymentEntry = useCallback(
+    async (bill: Bill, paymentId: string): Promise<void> => {
+      if (!activeOrgId) return;
+      const result = deletePaymentEntryFromBill(
+        bill,
+        paymentId,
+        organization?.reminderBeforeDays ?? 3
+      );
+      if (!result.valid) {
+        throw new Error(result.error || 'Unable to remove payment entry.');
+      }
+
+      const path = `organizations/${activeOrgId}/bills/${bill.id}`;
+      try {
+        await updateDoc(doc(db, 'organizations', activeOrgId, 'bills', bill.id), {
+          amountPaid: result.amountPaid,
+          balanceDue: result.balanceDue,
+          status: result.status,
+          paymentReceivedBy: result.paymentReceivedBy,
+          paymentMethod: result.paymentMethod,
+          payments: result.payments,
+          nextReminderDate: result.nextReminderDate,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(`Payment entry removed from bill ${bill.billNumber}.`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [activeOrgId, organization?.reminderBeforeDays, showToast]
+  );
+
   const voidBill = useCallback(
     async (bill: Bill): Promise<void> => {
       if (!activeOrgId) return;
@@ -2787,6 +2869,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       issueDraftBill,
       recordPayment,
       updateBillPaymentDetails,
+      updateBillPaymentEntry,
+      deleteBillPaymentEntry,
       voidBill,
       deleteBill,
       createCustomer,
@@ -2845,6 +2929,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       issueDraftBill,
       recordPayment,
       updateBillPaymentDetails,
+      updateBillPaymentEntry,
+      deleteBillPaymentEntry,
       voidBill,
       deleteBill,
       createCustomer,

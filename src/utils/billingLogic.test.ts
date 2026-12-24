@@ -11,6 +11,7 @@ import {
   computeComplaintSummary,
   computeKpiSummary,
   createWalkInCustomerId,
+  deletePaymentEntryFromBill,
   formatInvoiceAmount,
   formatInvoiceDate,
   formatPaymentMethodLabel,
@@ -38,6 +39,7 @@ import {
   resolveTechnicianSelectValue,
   SCHEMA_LIMITS,
   TECHNICIAN_PRESETS,
+  updatePaymentEntryInBill,
   validateBillInput,
   validateCloseComplaintInput,
   validateComplaintInput,
@@ -695,3 +697,219 @@ test('walk-in customer IDs are valid IDs and never collide in getCustomerPending
   assert.deepEqual(getCustomerPendingBills([unpaidWalkInBill], walkin1), []);
 });
 
+test('updatePaymentEntryInBill edits payment details, recalculates balance/status/reminders, and rejects invalid inputs', () => {
+  const paidBill = sampleBill({
+    dueDate: '2026-12-25',
+    totalAmount: 21500,
+    amountPaid: 21500,
+    balanceDue: 0,
+    status: 'paid',
+    paymentReceivedBy: 'Kishorbhai',
+    paymentMethod: 'upi',
+    nextReminderDate: '',
+    payments: [
+      {
+        id: 'pay_1',
+        amount: 21500,
+        date: '2026-12-18',
+        receivedBy: 'Kishorbhai',
+        paymentMethod: 'upi',
+      },
+    ],
+  });
+
+  // Lowering the payment reopens the bill as partially_paid and restores nextReminderDate
+  const reopened = updatePaymentEntryInBill(
+    paidBill,
+    'pay_1',
+    {
+      amount: 20000,
+      date: '2026-12-19',
+      receivedBy: 'Smit',
+      paymentMethod: 'cash',
+    },
+    3
+  );
+  assert.equal(reopened.valid, true);
+  assert.equal(reopened.amountPaid, 20000);
+  assert.equal(reopened.balanceDue, 1500);
+  assert.equal(reopened.status, 'partially_paid');
+  assert.equal(reopened.paymentReceivedBy, 'Smit');
+  assert.equal(reopened.paymentMethod, 'cash');
+  assert.equal(reopened.nextReminderDate, '2026-12-22');
+  assert.deepEqual(reopened.payments, [
+    {
+      id: 'pay_1',
+      amount: 20000,
+      date: '2026-12-19',
+      receivedBy: 'Smit',
+      paymentMethod: 'cash',
+    },
+  ]);
+
+  // Raising a partial payment back to full marks paid and clears nextReminderDate
+  const partialBill: Bill = {
+    ...paidBill,
+    amountPaid: reopened.amountPaid,
+    balanceDue: reopened.balanceDue,
+    status: reopened.status,
+    paymentReceivedBy: reopened.paymentReceivedBy,
+    paymentMethod: reopened.paymentMethod,
+    nextReminderDate: reopened.nextReminderDate,
+    payments: reopened.payments,
+  };
+  const settled = updatePaymentEntryInBill(
+    partialBill,
+    'pay_1',
+    {
+      amount: 21500,
+      date: '2026-12-20',
+      receivedBy: 'Antrix',
+      paymentMethod: 'upi',
+    },
+    3
+  );
+  assert.equal(settled.valid, true);
+  assert.equal(settled.amountPaid, 21500);
+  assert.equal(settled.balanceDue, 0);
+  assert.equal(settled.status, 'paid');
+  assert.equal(settled.paymentReceivedBy, 'Antrix');
+  assert.equal(settled.paymentMethod, 'upi');
+  assert.equal(settled.nextReminderDate, '');
+
+  // Rejects overpayment, zero/negative amount, invalid date, missing ID, and void bills
+  assert.equal(
+    updatePaymentEntryInBill(paidBill, 'pay_1', {
+      amount: 22000,
+      date: '2026-12-18',
+      receivedBy: 'Kishorbhai',
+      paymentMethod: 'upi',
+    }).valid,
+    false
+  );
+  assert.equal(
+    updatePaymentEntryInBill(paidBill, 'pay_1', {
+      amount: 0,
+      date: '2026-12-18',
+      receivedBy: 'Kishorbhai',
+      paymentMethod: 'upi',
+    }).valid,
+    false
+  );
+  assert.equal(
+    updatePaymentEntryInBill(paidBill, 'pay_1', {
+      amount: 1000,
+      date: '18-12-2026',
+      receivedBy: 'Kishorbhai',
+      paymentMethod: 'upi',
+    }).valid,
+    false
+  );
+  assert.equal(
+    updatePaymentEntryInBill(paidBill, 'pay_missing', {
+      amount: 1000,
+      date: '2026-12-18',
+      receivedBy: 'Kishorbhai',
+      paymentMethod: 'upi',
+    }).valid,
+    false
+  );
+  assert.equal(
+    updatePaymentEntryInBill({ ...paidBill, status: 'void' }, 'pay_1', {
+      amount: 1000,
+      date: '2026-12-18',
+      receivedBy: 'Kishorbhai',
+      paymentMethod: 'upi',
+    }).valid,
+    false
+  );
+
+  // Legacy bill without payments array persists a normalized payments array when edited
+  const legacyBill = sampleBill({
+    issueDate: '2026-12-10',
+    dueDate: '2026-12-25',
+    totalAmount: 5000,
+    amountPaid: 5000,
+    balanceDue: 0,
+    status: 'paid',
+    paymentReceivedBy: 'Kishorbhai',
+    paymentMethod: 'cash',
+    payments: undefined,
+  });
+  const legacyEdited = updatePaymentEntryInBill(
+    legacyBill,
+    'pay_legacy_1',
+    {
+      amount: 4000,
+      date: '2026-12-12',
+      receivedBy: 'Smit',
+      paymentMethod: 'upi',
+    },
+    3
+  );
+  assert.equal(legacyEdited.valid, true);
+  assert.equal(legacyEdited.status, 'partially_paid');
+  assert.equal(legacyEdited.balanceDue, 1000);
+  assert.equal(legacyEdited.payments.length, 1);
+  assert.equal(legacyEdited.payments[0].id, 'pay_legacy_1');
+  assert.equal(legacyEdited.payments[0].receivedBy, 'Smit');
+  assert.equal(legacyEdited.payments[0].paymentMethod, 'upi');
+});
+
+test('deletePaymentEntryFromBill resets balance/status/reminders and handles multi-payment bills', () => {
+  const singlePaidBill = sampleBill({
+    dueDate: '2026-12-25',
+    totalAmount: 21500,
+    amountPaid: 21500,
+    balanceDue: 0,
+    status: 'paid',
+    paymentReceivedBy: 'Kishorbhai',
+    paymentMethod: 'upi',
+    nextReminderDate: '',
+    payments: [
+      {
+        id: 'pay_1',
+        amount: 21500,
+        date: '2026-12-18',
+        receivedBy: 'Kishorbhai',
+        paymentMethod: 'upi',
+      },
+    ],
+  });
+
+  const cleared = deletePaymentEntryFromBill(singlePaidBill, 'pay_1', 3);
+  assert.equal(cleared.valid, true);
+  assert.equal(cleared.amountPaid, 0);
+  assert.equal(cleared.balanceDue, 21500);
+  assert.equal(cleared.status, 'issued');
+  assert.equal(cleared.paymentReceivedBy, '');
+  assert.equal(cleared.paymentMethod, '');
+  assert.equal(cleared.nextReminderDate, '2026-12-22');
+  assert.deepEqual(cleared.payments, []);
+
+  const multiPaidBill = sampleBill({
+    dueDate: '2026-12-25',
+    totalAmount: 10000,
+    amountPaid: 10000,
+    balanceDue: 0,
+    status: 'paid',
+    paymentReceivedBy: 'Antrix',
+    paymentMethod: 'cash',
+    payments: [
+      { id: 'pay_1', amount: 6000, date: '2026-12-18', receivedBy: 'Smit', paymentMethod: 'upi' },
+      { id: 'pay_2', amount: 4000, date: '2026-12-19', receivedBy: 'Antrix', paymentMethod: 'cash' },
+    ],
+  });
+  const afterDeleteLast = deletePaymentEntryFromBill(multiPaidBill, 'pay_2', 3);
+  assert.equal(afterDeleteLast.valid, true);
+  assert.equal(afterDeleteLast.amountPaid, 6000);
+  assert.equal(afterDeleteLast.balanceDue, 4000);
+  assert.equal(afterDeleteLast.status, 'partially_paid');
+  assert.equal(afterDeleteLast.paymentReceivedBy, 'Smit');
+  assert.equal(afterDeleteLast.paymentMethod, 'upi');
+  assert.equal(afterDeleteLast.nextReminderDate, '2026-12-22');
+  assert.equal(afterDeleteLast.payments.length, 1);
+
+  assert.equal(deletePaymentEntryFromBill(singlePaidBill, 'pay_missing').valid, false);
+  assert.equal(deletePaymentEntryFromBill({ ...singlePaidBill, status: 'void' }, 'pay_1').valid, false);
+});

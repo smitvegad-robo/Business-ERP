@@ -30,6 +30,7 @@ import {
   isPresetPaymentReceiver,
   normalizePaymentMethod,
   parsePhoneNumbers,
+  roundCurrency,
 } from '../utils/billingLogic';
 import {
   buildInvoicePdfFilename,
@@ -46,8 +47,6 @@ import { TText } from './TText';
 
 interface BillDetailModalProps {
   bill: Bill;
-  autoDownloadPdf?: boolean;
-  onAutoDownloadComplete?: () => void;
   onClose: () => void;
   onEditBill: (bill: Bill) => void;
   onOpenReminder: (bill: Bill) => void;
@@ -55,8 +54,6 @@ interface BillDetailModalProps {
 
 export function BillDetailModal({
   bill,
-  autoDownloadPdf = false,
-  onAutoDownloadComplete,
   onClose,
   onEditBill,
   onOpenReminder,
@@ -68,6 +65,8 @@ export function BillDetailModal({
     t,
     recordPayment,
     updateBillPaymentDetails,
+    updateBillPaymentEntry,
+    deleteBillPaymentEntry,
     issueDraftBill,
     voidBill,
     deleteBill,
@@ -79,6 +78,12 @@ export function BillDetailModal({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(() =>
     normalizePaymentMethod(bill.paymentMethod)
   );
+  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
+  const [editPaymentDate, setEditPaymentDate] = useState<string>(() => getTodayIsoDate());
+  const [editPaymentAmount, setEditPaymentAmount] = useState<string>('');
+  const [editPaymentReceivedBy, setEditPaymentReceivedBy] = useState<string>('');
+  const [editPaymentMethod, setEditPaymentMethod] = useState<PaymentMethod>('');
+  const [confirmDeletePaymentId, setConfirmDeletePaymentId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pdfNotice, setPdfNotice] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
@@ -86,7 +91,6 @@ export function BillDetailModal({
   const [copiedPhone, setCopiedPhone] = useState(false);
 
   const invoiceContainerRef = useRef<HTMLDivElement | null>(null);
-  const autoDownloadedRef = useRef<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const cachedPdfRef = useRef<{ key: string; blob: Blob; filename: string } | null>(null);
 
@@ -110,6 +114,8 @@ export function BillDetailModal({
 
   useEffect(() => {
     setPaymentDate(getTodayIsoDate());
+    setEditingPaymentId(null);
+    setConfirmDeletePaymentId(null);
   }, [bill.id]);
 
   useEffect(() => {
@@ -250,18 +256,6 @@ export function BillDetailModal({
     }
   };
 
-  useEffect(() => {
-    if (!autoDownloadPdf || autoDownloadedRef.current === bill.id) return;
-    autoDownloadedRef.current = bill.id;
-    const timer = window.setTimeout(() => {
-      void handleDownloadPdf(`Invoice PDF saved (${pdfFilename}) — ready to send on WhatsApp.`).finally(() => {
-        onAutoDownloadComplete?.();
-      });
-    }, 300);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoDownloadPdf, bill.id]);
-
   const handleSharePdf = async () => {
     const sheetEl = invoiceContainerRef.current?.querySelector('.invoice-print-area') as HTMLElement | null;
     if (!sheetEl) return;
@@ -343,6 +337,75 @@ export function BillDetailModal({
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update payment details.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const editingPaymentEntry = useMemo(
+    () => (editingPaymentId ? effectivePayments.find((p) => p.id === editingPaymentId) || null : null),
+    [effectivePayments, editingPaymentId]
+  );
+
+  const maxEditablePaymentAmount = useMemo(() => {
+    if (!editingPaymentId) return bill.totalAmount;
+    const otherPaid = effectivePayments
+      .filter((p) => p.id !== editingPaymentId)
+      .reduce((sum, p) => sum + p.amount, 0);
+    return roundCurrency(Math.max(0, bill.totalAmount - otherPaid));
+  }, [bill.totalAmount, effectivePayments, editingPaymentId]);
+
+  const handleStartEditPayment = (payment: (typeof effectivePayments)[number]) => {
+    setError(null);
+    setConfirmDeletePaymentId(null);
+    setEditingPaymentId(payment.id);
+    setEditPaymentDate(payment.date);
+    setEditPaymentAmount(payment.amount.toFixed(2));
+    setEditPaymentReceivedBy(payment.receivedBy || '');
+    setEditPaymentMethod(normalizePaymentMethod(payment.paymentMethod));
+  };
+
+  const handleCancelEditPayment = () => {
+    setEditingPaymentId(null);
+    setError(null);
+  };
+
+  const handleSaveEditedPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPaymentId) return;
+    setError(null);
+    const amountNum = parseFloat(editPaymentAmount);
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      setError('Enter a valid payment amount greater than zero.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await updateBillPaymentEntry(bill, editingPaymentId, {
+        amount: amountNum,
+        date: editPaymentDate,
+        receivedBy: editPaymentReceivedBy,
+        paymentMethod: editPaymentMethod,
+      });
+      setEditingPaymentId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update payment entry.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmDeletePayment = async (paymentId: string) => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      await deleteBillPaymentEntry(bill, paymentId);
+      setConfirmDeletePaymentId(null);
+      if (editingPaymentId === paymentId) {
+        setEditingPaymentId(null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to remove payment entry.');
     } finally {
       setSubmitting(false);
     }
@@ -697,45 +760,193 @@ export function BillDetailModal({
                           <th className="py-2 px-3">{t('bills.moneyReceivedBy')}</th>
                           <th className="py-2 px-3">{t('bills.paymentMethod')}</th>
                           <th className="py-2 px-3 text-right">{t('bills.amountReceived')}</th>
+                          <th className="py-2 px-3 text-right">{t('common.actions')}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {effectivePayments.map((payment, idx) => (
-                          <tr key={payment.id} data-testid={`bill-detail-payment-row-${idx}`}>
-                            <td className="py-2 px-3 font-mono tabular-nums text-slate-400">
-                              {idx + 1}
-                            </td>
-                            <td className="py-2 px-3 font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                              {formatDisplayDate(payment.date, language)}
-                            </td>
-                            <td className="py-2 px-3 font-medium text-slate-900">
-                              {payment.receivedBy ? (
-                                isPresetPaymentReceiver(payment.receivedBy) ? (
-                                  formatPaymentReceiverPresetLabel(payment.receivedBy, language)
-                                ) : (
-                                  <TText text={payment.receivedBy} />
-                                )
-                              ) : (
-                                <span className="text-slate-400 font-normal">{t('bills.notRecorded')}</span>
+                        {effectivePayments.map((payment, idx) => {
+                          const isEditingRow = editingPaymentId === payment.id;
+                          const isConfirmingDelete = confirmDeletePaymentId === payment.id;
+                          return (
+                            <React.Fragment key={payment.id}>
+                              <tr
+                                data-testid={`bill-detail-payment-row-${idx}`}
+                                className={isEditingRow ? 'bg-blue-50/60' : undefined}
+                              >
+                                <td className="py-2 px-3 font-mono tabular-nums text-slate-400">
+                                  {idx + 1}
+                                </td>
+                                <td className="py-2 px-3 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                                  {formatDisplayDate(payment.date, language)}
+                                </td>
+                                <td className="py-2 px-3 font-medium text-slate-900">
+                                  {payment.receivedBy ? (
+                                    isPresetPaymentReceiver(payment.receivedBy) ? (
+                                      formatPaymentReceiverPresetLabel(payment.receivedBy, language)
+                                    ) : (
+                                      <TText text={payment.receivedBy} />
+                                    )
+                                  ) : (
+                                    <span className="text-slate-400 font-normal">{t('bills.notRecorded')}</span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3 whitespace-nowrap">
+                                  {payment.paymentMethod ? (
+                                    <span className="font-semibold text-slate-700">
+                                      {formatPaymentMethodLabel(payment.paymentMethod, language)}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">{t('bills.notRecorded')}</span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-green-700 whitespace-nowrap">
+                                  {formatCurrency(payment.amount, bill.currency)}
+                                </td>
+                                <td className="py-2 px-3 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={submitting}
+                                      data-testid={`edit-payment-row-btn-${idx}`}
+                                      onClick={() =>
+                                        isEditingRow
+                                          ? handleCancelEditPayment()
+                                          : handleStartEditPayment(payment)
+                                      }
+                                      aria-label={`${t('common.edit')} payment #${idx + 1}`}
+                                      className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-md transition-colors disabled:opacity-50"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={submitting}
+                                      data-testid={`delete-payment-row-btn-${idx}`}
+                                      onClick={() => {
+                                        setError(null);
+                                        setConfirmDeletePaymentId(isConfirmingDelete ? null : payment.id);
+                                      }}
+                                      aria-label={`${t('common.delete')} payment #${idx + 1}`}
+                                      className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors disabled:opacity-50"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                              {isConfirmingDelete && (
+                                <tr className="bg-red-50/70">
+                                  <td colSpan={6} className="px-3.5 py-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                      <span className="font-medium text-red-900">
+                                        <TText text="Remove this payment entry?" />{' '}
+                                        <span className="font-mono tabular-nums font-semibold">
+                                          ({formatCurrency(payment.amount, bill.currency)})
+                                        </span>
+                                      </span>
+                                      <div className="flex items-center gap-2">
+                                        <button
+                                          type="button"
+                                          disabled={submitting}
+                                          onClick={() => setConfirmDeletePaymentId(null)}
+                                          className="px-2.5 py-1 font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors"
+                                        >
+                                          {t('common.cancel')}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={submitting}
+                                          data-testid={`confirm-delete-payment-row-btn-${idx}`}
+                                          onClick={() => void handleConfirmDeletePayment(payment.id)}
+                                          className="px-2.5 py-1 font-medium text-white bg-red-700 hover:bg-red-800 disabled:opacity-60 rounded-md transition-colors"
+                                        >
+                                          {t('common.delete')}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
                               )}
-                            </td>
-                            <td className="py-2 px-3 whitespace-nowrap">
-                              {payment.paymentMethod ? (
-                                <span className="font-semibold text-slate-700">
-                                  {formatPaymentMethodLabel(payment.paymentMethod, language)}
-                                </span>
-                              ) : (
-                                <span className="text-slate-400">{t('bills.notRecorded')}</span>
-                              )}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-green-700 whitespace-nowrap">
-                              {formatCurrency(payment.amount, bill.currency)}
-                            </td>
-                          </tr>
-                        ))}
+                            </React.Fragment>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
+
+                  {editingPaymentEntry && (
+                    <form
+                      onSubmit={(e) => void handleSaveEditedPayment(e)}
+                      data-testid="edit-payment-entry-form"
+                      className="p-3.5 border-t border-slate-200 bg-slate-50/70 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-semibold text-slate-900">
+                          {t('common.edit')} #{effectivePayments.findIndex((p) => p.id === editingPaymentEntry.id) + 1}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleCancelEditPayment}
+                          className="text-xs font-medium text-slate-500 hover:text-slate-800"
+                        >
+                          {t('common.cancel')}
+                        </button>
+                      </div>
+
+                      <PaymentCollectionFields
+                        idPrefix="bill-edit-payment"
+                        resetKey={`${bill.id}-${editingPaymentEntry.id}`}
+                        receivedBy={editPaymentReceivedBy}
+                        paymentMethod={editPaymentMethod}
+                        onReceivedByChange={setEditPaymentReceivedBy}
+                        onPaymentMethodChange={setEditPaymentMethod}
+                      />
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                        <div className="sm:col-span-5">
+                          <label htmlFor="edit-payment-date-input" className="block text-xs font-medium text-slate-700 mb-1">
+                            {t('bills.paymentDate')}
+                          </label>
+                          <input
+                            id="edit-payment-date-input"
+                            data-testid="edit-payment-date-input"
+                            type="date"
+                            required
+                            value={editPaymentDate}
+                            onChange={(e) => setEditPaymentDate(e.target.value)}
+                            className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        </div>
+                        <div className="sm:col-span-4">
+                          <label htmlFor="edit-payment-amount-input" className="block text-xs font-medium text-slate-700 mb-1">
+                            {t('bills.amountReceived')} ({bill.currency})
+                          </label>
+                          <input
+                            id="edit-payment-amount-input"
+                            data-testid="edit-payment-amount-input"
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            max={maxEditablePaymentAmount}
+                            required
+                            value={editPaymentAmount}
+                            onChange={(e) => setEditPaymentAmount(e.target.value)}
+                            className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
+                        </div>
+                        <div className="sm:col-span-3 flex items-center gap-2">
+                          <button
+                            type="submit"
+                            disabled={submitting}
+                            data-testid="save-edited-payment-btn"
+                            className="w-full px-3.5 py-2 text-xs sm:text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+                          >
+                            {submitting ? t('common.saving') : t('common.save')}
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  )}
                 </div>
               ) : (bill.paymentReceivedBy || bill.paymentMethod) ? (
                 <div
@@ -824,7 +1035,7 @@ export function BillDetailModal({
                 </form>
               )}
 
-              {bill.status === 'paid' && (
+              {bill.status === 'paid' && effectivePayments.length === 0 && (
                 <form
                   onSubmit={(e) => void handleSavePaymentDetails(e)}
                   className="pt-3 border-t border-slate-200 space-y-3"

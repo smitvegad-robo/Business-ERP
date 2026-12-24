@@ -664,6 +664,207 @@ export function applyPaymentToBill(
   };
 }
 
+export interface PaymentEntryMutationResult {
+  valid: boolean;
+  error?: string;
+  payments: BillPaymentRecord[];
+  amountPaid: number;
+  balanceDue: number;
+  status: BillStatus;
+  paymentReceivedBy: string;
+  paymentMethod: PaymentMethod;
+  nextReminderDate: string;
+}
+
+type PaymentEditableBill = Pick<
+  Bill,
+  | 'totalAmount'
+  | 'amountPaid'
+  | 'balanceDue'
+  | 'status'
+  | 'dueDate'
+  | 'issueDate'
+  | 'nextReminderDate'
+  | 'payments'
+  | 'paymentReceivedBy'
+  | 'paymentMethod'
+>;
+
+function computeRecalculatedBillState(
+  bill: PaymentEditableBill,
+  nextPayments: BillPaymentRecord[],
+  reminderBeforeDays: number = 3
+): PaymentEntryMutationResult {
+  const sumPaid = roundCurrency(
+    nextPayments.reduce((sum, p) => sum + (Number.isFinite(Number(p.amount)) ? Math.max(0, Number(p.amount)) : 0), 0)
+  );
+  if (sumPaid > roundCurrency(bill.totalAmount + 0.001)) {
+    return {
+      valid: false,
+      error: `Total payments (${sumPaid.toFixed(2)}) exceed bill total of ${bill.totalAmount.toFixed(2)}.`,
+      payments: getEffectiveBillPayments(bill),
+      amountPaid: bill.amountPaid,
+      balanceDue: bill.balanceDue,
+      status: bill.status,
+      paymentReceivedBy: bill.paymentReceivedBy || '',
+      paymentMethod: normalizePaymentMethod(bill.paymentMethod),
+      nextReminderDate: bill.nextReminderDate,
+    };
+  }
+
+  const nextPaid = roundCurrency(Math.min(bill.totalAmount, sumPaid));
+  const nextBalance = roundCurrency(Math.max(0, bill.totalAmount - nextPaid));
+  const nextStatus: BillStatus =
+    nextBalance <= 0 && bill.totalAmount > 0
+      ? 'paid'
+      : nextPaid > 0
+        ? 'partially_paid'
+        : 'issued';
+  const lastPayment = nextPayments.length > 0 ? nextPayments[nextPayments.length - 1] : null;
+  const restoredReminder =
+    bill.nextReminderDate ||
+    (SCHEMA_LIMITS.datePattern.test(bill.dueDate)
+      ? addDaysToIsoDate(bill.dueDate, -Math.max(0, reminderBeforeDays))
+      : '');
+
+  return {
+    valid: true,
+    payments: nextPayments,
+    amountPaid: nextPaid,
+    balanceDue: nextBalance,
+    status: nextStatus,
+    paymentReceivedBy: lastPayment ? lastPayment.receivedBy : '',
+    paymentMethod: lastPayment ? normalizePaymentMethod(lastPayment.paymentMethod) : '',
+    nextReminderDate: nextStatus === 'paid' ? '' : restoredReminder,
+  };
+}
+
+export function updatePaymentEntryInBill(
+  bill: PaymentEditableBill,
+  paymentId: string,
+  patch: {
+    amount: number;
+    date: string;
+    receivedBy?: string;
+    paymentMethod?: PaymentMethod;
+  },
+  reminderBeforeDays: number = 3
+): PaymentEntryMutationResult {
+  const existing = getEffectiveBillPayments(bill);
+  if (bill.status === 'void') {
+    return {
+      valid: false,
+      error: 'Cannot edit payments on a voided bill.',
+      payments: existing,
+      amountPaid: bill.amountPaid,
+      balanceDue: bill.balanceDue,
+      status: bill.status,
+      paymentReceivedBy: bill.paymentReceivedBy || '',
+      paymentMethod: normalizePaymentMethod(bill.paymentMethod),
+      nextReminderDate: bill.nextReminderDate,
+    };
+  }
+
+  const targetIndex = existing.findIndex((p) => p.id === paymentId);
+  if (targetIndex === -1) {
+    return {
+      valid: false,
+      error: 'Payment entry not found.',
+      payments: existing,
+      amountPaid: bill.amountPaid,
+      balanceDue: bill.balanceDue,
+      status: bill.status,
+      paymentReceivedBy: bill.paymentReceivedBy || '',
+      paymentMethod: normalizePaymentMethod(bill.paymentMethod),
+      nextReminderDate: bill.nextReminderDate,
+    };
+  }
+
+  const cleanAmount = roundCurrency(patch.amount);
+  if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+    return {
+      valid: false,
+      error: 'Enter a payment amount greater than zero.',
+      payments: existing,
+      amountPaid: bill.amountPaid,
+      balanceDue: bill.balanceDue,
+      status: bill.status,
+      paymentReceivedBy: bill.paymentReceivedBy || '',
+      paymentMethod: normalizePaymentMethod(bill.paymentMethod),
+      nextReminderDate: bill.nextReminderDate,
+    };
+  }
+
+  const cleanDate = (patch.date || '').trim();
+  if (!SCHEMA_LIMITS.datePattern.test(cleanDate)) {
+    return {
+      valid: false,
+      error: 'Select a valid payment date.',
+      payments: existing,
+      amountPaid: bill.amountPaid,
+      balanceDue: bill.balanceDue,
+      status: bill.status,
+      paymentReceivedBy: bill.paymentReceivedBy || '',
+      paymentMethod: normalizePaymentMethod(bill.paymentMethod),
+      nextReminderDate: bill.nextReminderDate,
+    };
+  }
+
+  const nextPayments = existing.map((p, idx) =>
+    idx === targetIndex
+      ? {
+          ...p,
+          amount: cleanAmount,
+          date: cleanDate,
+          receivedBy: (patch.receivedBy ?? p.receivedBy)
+            .trim()
+            .slice(0, SCHEMA_LIMITS.paymentReceivedByMax),
+          paymentMethod: normalizePaymentMethod(patch.paymentMethod ?? p.paymentMethod),
+        }
+      : p
+  );
+
+  return computeRecalculatedBillState(bill, nextPayments, reminderBeforeDays);
+}
+
+export function deletePaymentEntryFromBill(
+  bill: PaymentEditableBill,
+  paymentId: string,
+  reminderBeforeDays: number = 3
+): PaymentEntryMutationResult {
+  const existing = getEffectiveBillPayments(bill);
+  if (bill.status === 'void') {
+    return {
+      valid: false,
+      error: 'Cannot remove payments from a voided bill.',
+      payments: existing,
+      amountPaid: bill.amountPaid,
+      balanceDue: bill.balanceDue,
+      status: bill.status,
+      paymentReceivedBy: bill.paymentReceivedBy || '',
+      paymentMethod: normalizePaymentMethod(bill.paymentMethod),
+      nextReminderDate: bill.nextReminderDate,
+    };
+  }
+
+  const nextPayments = existing.filter((p) => p.id !== paymentId);
+  if (nextPayments.length === existing.length) {
+    return {
+      valid: false,
+      error: 'Payment entry not found.',
+      payments: existing,
+      amountPaid: bill.amountPaid,
+      balanceDue: bill.balanceDue,
+      status: bill.status,
+      paymentReceivedBy: bill.paymentReceivedBy || '',
+      paymentMethod: normalizePaymentMethod(bill.paymentMethod),
+      nextReminderDate: bill.nextReminderDate,
+    };
+  }
+
+  return computeRecalculatedBillState(bill, nextPayments, reminderBeforeDays);
+}
+
 export interface ReminderQueueItem {
   bill: Bill;
   timing: BillTimingInfo;

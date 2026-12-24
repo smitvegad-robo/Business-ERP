@@ -54,7 +54,6 @@ function ErpWorkspace() {
   const lastUserUidRef = useRef<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
-  const [autoDownloadBillId, setAutoDownloadBillId] = useState<string | null>(null);
   const [editingBillId, setEditingBillId] = useState<string | null>(null);
   const [reminderTarget, setReminderTarget] = useState<{ billId: string; tone?: ReminderTone } | null>(null);
   const [preselectedCustomerId, setPreselectedCustomerId] = useState<string | null>(null);
@@ -86,7 +85,6 @@ function ErpWorkspace() {
       setActiveView(defaultAllowedView);
       setSelectedBillId(null);
       setEditingBillId(null);
-      setAutoDownloadBillId(null);
       setReminderTarget(null);
       return;
     }
@@ -97,7 +95,6 @@ function ErpWorkspace() {
     if (!currentUserPermissions.bills) {
       setSelectedBillId(null);
       setEditingBillId(null);
-      setAutoDownloadBillId(null);
     }
     if (!currentUserPermissions.reminders && !currentUserPermissions.bills) {
       setReminderTarget(null);
@@ -133,7 +130,6 @@ function ErpWorkspace() {
         return;
       }
       if (selectedBillId) {
-        setAutoDownloadBillId(null);
         setSelectedBillId(null);
         return;
       }
@@ -359,14 +355,11 @@ function ErpWorkspace() {
                 setActiveView('bills');
                 if (backBillId) setSelectedBillId(backBillId);
               }}
-              onBillSaved={(savedBill, options) => {
+              onBillSaved={(savedBill) => {
                 setPreselectedCustomerId(null);
                 setEditingBillId(null);
                 setActiveView('bills');
                 setSelectedBillId(savedBill.id);
-                if (options?.autoDownloadPdf) {
-                  setAutoDownloadBillId(savedBill.id);
-                }
               }}
             />
           )}
@@ -399,10 +392,7 @@ function ErpWorkspace() {
       {selectedBill && currentUserPermissions.bills && (
         <BillDetailModal
           bill={selectedBill}
-          autoDownloadPdf={autoDownloadBillId === selectedBill.id}
-          onAutoDownloadComplete={() => setAutoDownloadBillId(null)}
           onClose={() => {
-            setAutoDownloadBillId(null);
             setSelectedBillId(null);
           }}
           onEditBill={(bill) => handleOpenEditBill(bill)}

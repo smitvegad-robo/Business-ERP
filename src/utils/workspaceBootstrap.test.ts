@@ -37,8 +37,8 @@ test('initializeFirestore connects to configured firestoreDatabaseId or default 
   try {
     const firestore = (
       firestoreDatabaseId
-        ? initializeFirestore(testApp, { experimentalAutoDetectLongPolling: true }, firestoreDatabaseId)
-        : initializeFirestore(testApp, { experimentalAutoDetectLongPolling: true })
+        ? initializeFirestore(testApp, { experimentalForceLongPolling: true }, firestoreDatabaseId)
+        : initializeFirestore(testApp, { experimentalForceLongPolling: true })
     ) as unknown as {
       _databaseId?: { projectId?: string; database?: string };
     };

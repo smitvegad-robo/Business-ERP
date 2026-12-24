@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FileDown, Package, Phone, Plus, Save, Trash2, UserPlus, X } from 'lucide-react';
+import { CheckCircle2, Package, Phone, Plus, Save, Trash2, UserPlus, X } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import type { Bill, BillLineItem, CurrencyCode, DiscountType, PaymentMethod } from '../types/erp';
 import {
@@ -34,7 +34,7 @@ import { TText, useDynamicTranslator } from './TText';
 interface BillCreatorViewProps {
   editingBill?: Bill | null;
   preselectedCustomerId?: string | null;
-  onBillSaved: (bill: Bill, options?: { autoDownloadPdf?: boolean }) => void;
+  onBillSaved: (bill: Bill) => void;
   onCancelEdit?: () => void;
 }
 
@@ -445,7 +445,7 @@ export function BillCreatorView({
     }
   };
 
-  const handleSubmit = async (status: 'draft' | 'issued', autoDownloadPdf: boolean = false) => {
+  const handleSubmit = async (status: 'draft' | 'issued') => {
     setError(null);
     const cleanManualName = manualCustomerName.trim();
     const customerLabel = selectedCustomer
@@ -535,10 +535,10 @@ export function BillCreatorView({
 
       if (editingBill) {
         const updated = await updateBill(editingBill, payload);
-        onBillSaved(updated, { autoDownloadPdf });
+        onBillSaved(updated);
       } else {
         const created = await createBill(payload);
-        onBillSaved(created, { autoDownloadPdf });
+        onBillSaved(created);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save bill.');
@@ -576,7 +576,7 @@ export function BillCreatorView({
               {isEditing ? (
                 <TText text="Update customer mobile numbers, items, dates, or amounts—totals update automatically." />
               ) : (
-                <TText text="Add customer mobile numbers and items. Issuing downloads a ready-to-share PDF invoice." />
+                <TText text="Add customer mobile numbers and items. Download or share the PDF whenever you need it." />
               )}
             </p>
           </div>
@@ -1325,7 +1325,7 @@ export function BillCreatorView({
                 type="button"
                 disabled={submitting}
                 onClick={() =>
-                  void handleSubmit(editingBill?.status === 'draft' ? 'draft' : 'issued', false)
+                  void handleSubmit(editingBill?.status === 'draft' ? 'draft' : 'issued')
                 }
                 className="px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
               >
@@ -1338,7 +1338,7 @@ export function BillCreatorView({
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => void handleSubmit('draft', false)}
+                onClick={() => void handleSubmit('draft')}
                 className="px-4 py-2.5 text-sm font-medium text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Save className="w-4 h-4" aria-hidden="true" />
@@ -1347,10 +1347,10 @@ export function BillCreatorView({
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => void handleSubmit('issued', true)}
+                onClick={() => void handleSubmit('issued')}
                 className="px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
               >
-                <FileDown className="w-4 h-4" aria-hidden="true" />
+                <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
                 <span>{submitting ? t('common.saving') : t('billForm.saveIssue')}</span>
               </button>
             </>

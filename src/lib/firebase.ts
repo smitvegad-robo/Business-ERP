@@ -34,7 +34,7 @@ export const isFirebaseConfigured = Boolean(firebaseConfig.apiKey && firebaseCon
 export const app: FirebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 function initAppFirestore(firebaseApp: FirebaseApp): Firestore {
-  const settings = { experimentalAutoDetectLongPolling: true };
+  const settings = { experimentalForceLongPolling: true };
   if (firestoreDatabaseId) {
     try {
       return initializeFirestore(firebaseApp, settings, firestoreDatabaseId);

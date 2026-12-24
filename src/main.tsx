@@ -17,12 +17,20 @@ if (
   (window.location.protocol === 'https:' || window.location.protocol === 'http:') &&
   'serviceWorker' in navigator
 ) {
-  const updateSW = registerSW({
-    immediate: true,
-    onNeedRefresh() {
-      void updateSW(true);
-    },
-  });
+  if (import.meta.env.PROD) {
+    const updateSW = registerSW({
+      immediate: true,
+      onNeedRefresh() {
+        void updateSW(true);
+      },
+    });
+  } else {
+    void navigator.serviceWorker.getRegistrations().then((registrations) => {
+      for (const registration of registrations) {
+        void registration.unregister();
+      }
+    });
+  }
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

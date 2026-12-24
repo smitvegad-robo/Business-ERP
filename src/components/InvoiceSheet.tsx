@@ -459,12 +459,12 @@ export function InvoiceSheet({ bill, organization, compact = false }: InvoiceShe
             data-testid="invoice-status-stamp"
           >
             {bill.status === 'paid' && (
-              <span className="font-display font-extrabold text-[26px] tracking-wider text-red-600 uppercase leading-none">
+              <span className="font-display font-extrabold text-[26px] tracking-wider text-black uppercase leading-none">
                 {t('bills.paid')}
               </span>
             )}
             {bill.status === 'partially_paid' && (
-              <span className="font-display font-extrabold text-[20px] tracking-wider text-amber-600 uppercase leading-none">
+              <span className="font-display font-extrabold text-[20px] tracking-wider text-orange-600 uppercase leading-none">
                 {t('bills.partial')}
               </span>
             )}
@@ -479,7 +479,7 @@ export function InvoiceSheet({ bill, organization, compact = false }: InvoiceShe
               </span>
             )}
             {bill.status === 'issued' && (
-              <span className="font-display font-bold text-[22px] tracking-wider text-slate-400 uppercase leading-none">
+              <span className="font-display font-bold text-[22px] tracking-wider text-red-600 uppercase leading-none">
                 {t('bills.unpaid')}
               </span>
             )}

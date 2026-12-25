@@ -697,21 +697,22 @@ service cloud.firestore {
         allow update: if isVerifiedUser() &&
           isValidId(orgId) &&
           isValidId(billId) && (
-            // Terminal state lock: only org admins can modify voided bills or perform full admin edits
+            // Action: Record payment / settle invoice / update payment info (non-void bills)
             (
-              isOrgAdmin(orgId) &&
-              isValidBill(incoming(), orgId) &&
-              incoming().orgId == existing().orgId &&
-              incoming().createdBy == existing().createdBy &&
-              incoming().createdAt == existing().createdAt &&
-              incoming().updatedAt == request.time &&
+              (!('status' in existing()) || existing().status != 'void') &&
+              (isOrgAdmin(orgId) || hasPermission(orgId, 'bills')) &&
+              isValidBillPaymentUpdate(incoming(), existing(), orgId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
-                'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',
-                'items', 'subtotal', 'discountType', 'discountValue', 'discountAmount',
-                'taxRate', 'taxAmount', 'previousPendingAmount', 'previousPendingBillIds',
-                'previousPendingBillNumbers', 'totalAmount', 'amountPaid', 'balanceDue',
-                'status', 'paymentReceivedBy', 'paymentMethod', 'payments', 'notes',
+                'amountPaid', 'balanceDue', 'status', 'paymentReceivedBy', 'paymentMethod',
+                'payments', 'nextReminderDate', 'updatedAt'
+              ])
+            ) ||
+            // Action: Log or schedule payment reminder on bill
+            (
+              (!('status' in existing()) || (existing().status != 'void' && existing().status != 'paid')) &&
+              (isOrgAdmin(orgId) || hasPermission(orgId, 'reminders') || hasPermission(orgId, 'bills')) &&
+              isValidBillReminderUpdate(incoming(), existing(), orgId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
                 'reminderCount', 'lastReminderAt', 'nextReminderDate', 'updatedAt'
               ])
             ) ||
@@ -727,23 +728,21 @@ service cloud.firestore {
               (!('nextReminderDate' in incoming()) || isOptionalDateString(incoming().nextReminderDate)) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'nextReminderDate', 'updatedAt'])
             ) ||
-            // Action: Record payment / settle invoice / update payment info / issue draft (non-void bills)
+            // Terminal state lock: only org admins can modify voided bills or perform full admin edits
             (
-              hasPermission(orgId, 'bills') &&
-              (!('status' in existing()) || existing().status != 'void') &&
-              isValidBillPaymentUpdate(incoming(), existing(), orgId) &&
+              isOrgAdmin(orgId) &&
+              isValidBill(incoming(), orgId) &&
+              incoming().orgId == existing().orgId &&
+              incoming().createdBy == existing().createdBy &&
+              incoming().createdAt == existing().createdAt &&
+              incoming().updatedAt == request.time &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'amountPaid', 'balanceDue', 'status', 'paymentReceivedBy', 'paymentMethod',
-                'payments', 'nextReminderDate', 'updatedAt'
-              ])
-            ) ||
-            // Action: Log or schedule payment reminder on bill
-            (
-              (hasPermission(orgId, 'reminders') || hasPermission(orgId, 'bills')) &&
-              existing().status != 'void' &&
-              existing().status != 'paid' &&
-              isValidBillReminderUpdate(incoming(), existing(), orgId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
+                'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+                'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',
+                'items', 'subtotal', 'discountType', 'discountValue', 'discountAmount',
+                'taxRate', 'taxAmount', 'previousPendingAmount', 'previousPendingBillIds',
+                'previousPendingBillNumbers', 'totalAmount', 'amountPaid', 'balanceDue',
+                'status', 'paymentReceivedBy', 'paymentMethod', 'payments', 'notes',
                 'reminderCount', 'lastReminderAt', 'nextReminderDate', 'updatedAt'
               ])
             ) ||

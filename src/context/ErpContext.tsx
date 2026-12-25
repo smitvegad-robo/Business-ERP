@@ -2081,10 +2081,10 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
                     : perms === null
                       ? 'null'
                       : typeof perms === 'object'
-                        ? `map(bills=${String((perms as Record<string, unknown>).bills)})`
+                        ? `map(bills=${JSON.stringify((perms as Record<string, unknown>).bills)})`
                         : typeof perms;
                 parts.push(
-                  `member=exists(role=${String(md.role)},orgMatch=${String(md.orgId === activeOrgId)},perms=${permsKind})`
+                  `member=exists(role=${JSON.stringify(md.role)},uidMatch=${String(md.uid === user.uid)},authMatch=${String(auth?.currentUser?.uid === user.uid)},orgMatch=${String(md.orgId === activeOrgId)},perms=${permsKind})`
                 );
               } else {
                 parts.push(`member=MISSING(${user.uid})`);
@@ -2098,7 +2098,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             if (bSnap.exists()) {
               const bd = bSnap.data();
               parts.push(
-                `bill=(orgMatch=${String(bd.orgId === activeOrgId)},status=${String(bd.status)},total=${String(bd.totalAmount)}:${typeof bd.totalAmount},paid=${String(bd.amountPaid)}:${typeof bd.amountPaid},bal=${String(bd.balanceDue)}:${typeof bd.balanceDue},pm=${String(bd.paymentMethod)},nextRem=${String(bd.nextReminderDate)},cAtTs=${String(bd.createdAt instanceof Timestamp)},cBy=${String(Boolean(bd.createdBy))})`
+                `bill=(orgId=${JSON.stringify(bd.orgId)},status=${JSON.stringify(bd.status)},total=${String(bd.totalAmount)}:${typeof bd.totalAmount},paid=${String(bd.amountPaid)}:${typeof bd.amountPaid},bal=${String(bd.balanceDue)}:${typeof bd.balanceDue},pm=${JSON.stringify(bd.paymentMethod)},nextRem=${JSON.stringify(bd.nextReminderDate)},cAtTs=${String(bd.createdAt instanceof Timestamp)},cByType=${typeof bd.createdBy},pay0=${Array.isArray(bd.payments) ? bd.payments.length : typeof bd.payments})`
               );
             } else {
               parts.push('bill=MISSING');
@@ -2107,7 +2107,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             parts.push(`billReadErr=${bErr instanceof Error ? bErr.message : String(bErr)}`);
           }
           parts.push(
-            `write=(paid=${applied.amountPaid},bal=${applied.balanceDue},status=${applied.status},pm=${nextPaymentMethod},nextRem=${applied.nextReminderDate},payLen=${nextPayments.length})`
+            `write=(paid=${applied.amountPaid},bal=${applied.balanceDue},status=${JSON.stringify(applied.status)},rcvLen=${nextReceivedBy.length},pm=${JSON.stringify(nextPaymentMethod)},nextRem=${JSON.stringify(applied.nextReminderDate)},payLen=${nextPayments.length},pay0Obj=${typeof nextPayments[0]})`
           );
           diag = parts.join(' | ');
           console.error('recordPayment permission-denied diagnostics:', diag);

@@ -476,7 +476,7 @@ export function BillDetailModal({
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 no-print shrink-0">
           <div className="min-w-0">
             <h2 id="bill-detail-title" className="font-display text-lg font-semibold text-slate-900 font-mono tabular-nums truncate">
-              {t('bills.billNo')} #{bill.billNumber}
+              {t('bills.billNo')} #{bill.billNumber.replace(/^#+/, '')}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5">
               <span className={`font-medium ${statusColorClass}`}>{statusText}</span>
@@ -1062,9 +1062,36 @@ export function BillDetailModal({
               )}
 
               {error && (
-                <p role="alert" className="text-xs font-medium text-red-700">
-                  {error}
-                </p>
+                <div
+                  role="alert"
+                  className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2 break-words whitespace-pre-wrap"
+                >
+                  {(() => {
+                    try {
+                      const parsed = JSON.parse(error) as {
+                        error?: string;
+                        operationType?: string;
+                        path?: string | null;
+                        authInfo?: { email?: string | null };
+                      };
+                      if (parsed && typeof parsed.error === 'string') {
+                        const parts = [parsed.error];
+                        if (parsed.operationType || parsed.path) {
+                          parts.push(
+                            `Action: ${parsed.operationType || 'write'}${parsed.path ? ` (${parsed.path})` : ''}`
+                          );
+                        }
+                        if (parsed.authInfo?.email) {
+                          parts.push(`Account: ${parsed.authInfo.email}`);
+                        }
+                        return parts.join('\n');
+                      }
+                    } catch {
+                      // Plain error message
+                    }
+                    return error;
+                  })()}
+                </div>
               )}
             </div>
           )}

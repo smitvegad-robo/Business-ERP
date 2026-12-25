@@ -276,6 +276,35 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidBillPaymentUpdate(data, prev, orgId) {
+      return data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        (!('orgId' in prev) || data.orgId == prev.orgId) &&
+        (!('createdBy' in prev) || data.createdBy == prev.createdBy) &&
+        (!('createdAt' in prev) || data.createdAt == prev.createdAt) &&
+        data.updatedAt == request.time &&
+        data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1000000000 &&
+        data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 1000000000 && data.amountPaid <= data.totalAmount + 0.01 &&
+        data.balanceDue is number && data.balanceDue >= 0 && data.balanceDue <= 1000000000 && data.balanceDue <= data.totalAmount + 0.01 &&
+        data.status is string && data.status in ['issued', 'partially_paid', 'paid'] &&
+        (!('paymentReceivedBy' in data) || isBoundedString(data.paymentReceivedBy, 120)) &&
+        (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod in ['', 'upi', 'cash'])) &&
+        (!('payments' in data) || (data.payments is list && data.payments.size() <= 50 && (data.payments.size() == 0 || data.payments[0] is map))) &&
+        (!('nextReminderDate' in data) || isOptionalDateString(data.nextReminderDate));
+    }
+
+    function isValidBillReminderUpdate(data, prev, orgId) {
+      return data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        (!('orgId' in prev) || data.orgId == prev.orgId) &&
+        (!('createdBy' in prev) || data.createdBy == prev.createdBy) &&
+        (!('createdAt' in prev) || data.createdAt == prev.createdAt) &&
+        data.updatedAt == request.time &&
+        data.reminderCount is number && data.reminderCount >= 0 && data.reminderCount <= 10000 &&
+        isBoundedString(data.lastReminderAt, 40) &&
+        isOptionalDateString(data.nextReminderDate);
+    }
+
     function isValidReminder(data, orgId) {
       return data.keys().hasAll([
           'orgId', 'billId', 'billNumber', 'customerId', 'customerName', 'customerEmail',
@@ -666,15 +695,15 @@ service cloud.firestore {
           hasPermission(orgId, 'bills');
         allow update: if isVerifiedUser() &&
           isValidId(orgId) &&
-          isValidId(billId) &&
-          isValidBill(incoming(), orgId) &&
-          incoming().orgId == existing().orgId &&
-          incoming().createdBy == existing().createdBy &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time && (
-            // Terminal state lock: only org admins can modify voided bills
+          isValidId(billId) && (
+            // Terminal state lock: only org admins can modify voided bills or perform full admin edits
             (
               isOrgAdmin(orgId) &&
+              isValidBill(incoming(), orgId) &&
+              incoming().orgId == existing().orgId &&
+              incoming().createdBy == existing().createdBy &&
+              incoming().createdAt == existing().createdAt &&
+              incoming().updatedAt == request.time &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
                 'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',
@@ -685,11 +714,23 @@ service cloud.firestore {
                 'reminderCount', 'lastReminderAt', 'nextReminderDate', 'updatedAt'
               ])
             ) ||
-            // Action: Record payment / settle invoice / update payment info (non-void bills)
+            // Action: Org admin voiding a bill (including legacy bills missing optional metadata)
+            (
+              isOrgAdmin(orgId) &&
+              incoming().orgId == orgId &&
+              (!('orgId' in existing()) || incoming().orgId == existing().orgId) &&
+              (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
+              (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+              incoming().updatedAt == request.time &&
+              incoming().status == 'void' &&
+              (!('nextReminderDate' in incoming()) || isOptionalDateString(incoming().nextReminderDate)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'nextReminderDate', 'updatedAt'])
+            ) ||
+            // Action: Record payment / settle invoice / update payment info / issue draft (non-void bills)
             (
               hasPermission(orgId, 'bills') &&
               existing().status != 'void' &&
-              incoming().status in ['issued', 'partially_paid', 'paid'] &&
+              isValidBillPaymentUpdate(incoming(), existing(), orgId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'amountPaid', 'balanceDue', 'status', 'paymentReceivedBy', 'paymentMethod',
                 'payments', 'nextReminderDate', 'updatedAt'
@@ -700,6 +741,7 @@ service cloud.firestore {
               (hasPermission(orgId, 'reminders') || hasPermission(orgId, 'bills')) &&
               existing().status != 'void' &&
               existing().status != 'paid' &&
+              isValidBillReminderUpdate(incoming(), existing(), orgId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'reminderCount', 'lastReminderAt', 'nextReminderDate', 'updatedAt'
               ])
@@ -708,6 +750,11 @@ service cloud.firestore {
             (
               hasPermission(orgId, 'bills') &&
               existing().status != 'void' &&
+              isValidBill(incoming(), orgId) &&
+              incoming().orgId == existing().orgId &&
+              incoming().createdBy == existing().createdBy &&
+              incoming().createdAt == existing().createdAt &&
+              incoming().updatedAt == request.time &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
                 'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',

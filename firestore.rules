@@ -83,6 +83,7 @@ service cloud.firestore {
       return isOrgAdmin(orgId) || (
         isOrgMember(orgId) && (
           !('permissions' in memberData(orgId)) ||
+          memberData(orgId).permissions == null ||
           (memberData(orgId).permissions is map &&
             permKey in memberData(orgId).permissions &&
             memberData(orgId).permissions[permKey] == true)
@@ -729,7 +730,7 @@ service cloud.firestore {
             // Action: Record payment / settle invoice / update payment info / issue draft (non-void bills)
             (
               hasPermission(orgId, 'bills') &&
-              existing().status != 'void' &&
+              (!('status' in existing()) || existing().status != 'void') &&
               isValidBillPaymentUpdate(incoming(), existing(), orgId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'amountPaid', 'balanceDue', 'status', 'paymentReceivedBy', 'paymentMethod',

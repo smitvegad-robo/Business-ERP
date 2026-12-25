@@ -476,7 +476,7 @@ export function BillDetailModal({
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 no-print shrink-0">
           <div className="min-w-0">
             <h2 id="bill-detail-title" className="font-display text-lg font-semibold text-slate-900 font-mono tabular-nums truncate">
-              {t('bills.billNo')} #{bill.billNumber.replace(/^#+/, '')}
+              {t('bills.billNo')} {bill.billNumber.replace(/^#+/, '')}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5">
               <span className={`font-medium ${statusColorClass}`}>{statusText}</span>

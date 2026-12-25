@@ -2061,10 +2061,65 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             : `Payment recorded on ${bill.billNumber}.`
         );
       } catch (err) {
+        let diag = '';
+        const errCode =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (errCode === 'permission-denied' || errMsg.toLowerCase().includes('insufficient permissions')) {
+          const parts: string[] = [];
+          try {
+            if (user?.uid) {
+              const mSnap = await getDoc(doc(db, 'organizations', activeOrgId, 'members', user.uid));
+              if (mSnap.exists()) {
+                const md = mSnap.data();
+                const perms = md.permissions;
+                const permsKind =
+                  !('permissions' in md)
+                    ? 'missing'
+                    : perms === null
+                      ? 'null'
+                      : typeof perms === 'object'
+                        ? `map(bills=${String((perms as Record<string, unknown>).bills)})`
+                        : typeof perms;
+                parts.push(
+                  `member=exists(role=${String(md.role)},orgMatch=${String(md.orgId === activeOrgId)},perms=${permsKind})`
+                );
+              } else {
+                parts.push(`member=MISSING(${user.uid})`);
+              }
+            }
+          } catch (mErr) {
+            parts.push(`memberReadErr=${mErr instanceof Error ? mErr.message : String(mErr)}`);
+          }
+          try {
+            const bSnap = await getDoc(doc(db, 'organizations', activeOrgId, 'bills', bill.id));
+            if (bSnap.exists()) {
+              const bd = bSnap.data();
+              parts.push(
+                `bill=(orgMatch=${String(bd.orgId === activeOrgId)},status=${String(bd.status)},total=${String(bd.totalAmount)}:${typeof bd.totalAmount},paid=${String(bd.amountPaid)}:${typeof bd.amountPaid},bal=${String(bd.balanceDue)}:${typeof bd.balanceDue},pm=${String(bd.paymentMethod)},nextRem=${String(bd.nextReminderDate)},cAtTs=${String(bd.createdAt instanceof Timestamp)},cBy=${String(Boolean(bd.createdBy))})`
+              );
+            } else {
+              parts.push('bill=MISSING');
+            }
+          } catch (bErr) {
+            parts.push(`billReadErr=${bErr instanceof Error ? bErr.message : String(bErr)}`);
+          }
+          parts.push(
+            `write=(paid=${applied.amountPaid},bal=${applied.balanceDue},status=${applied.status},pm=${nextPaymentMethod},nextRem=${applied.nextReminderDate},payLen=${nextPayments.length})`
+          );
+          diag = parts.join(' | ');
+          console.error('recordPayment permission-denied diagnostics:', diag);
+        }
+        if (diag) {
+          const baseErr = err instanceof Error ? err.message : String(err);
+          handleFirestoreError(new Error(`${baseErr} [${diag}]`), OperationType.UPDATE, path);
+        }
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [activeOrgId, showToast]
+    [activeOrgId, user?.uid, showToast]
   );
 
   const updateBillPaymentDetails = useCallback(

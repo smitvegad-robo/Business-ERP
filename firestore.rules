@@ -732,9 +732,9 @@ service cloud.firestore {
             (
               isOrgAdmin(orgId) &&
               isValidBill(incoming(), orgId) &&
-              incoming().orgId == existing().orgId &&
-              incoming().createdBy == existing().createdBy &&
-              incoming().createdAt == existing().createdAt &&
+              (!('orgId' in existing()) || incoming().orgId == existing().orgId) &&
+              (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
+              (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
               incoming().updatedAt == request.time &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
@@ -749,11 +749,11 @@ service cloud.firestore {
             // Action: Edit non-void bill details (items, customer, dates, numbers, totals, payment info)
             (
               hasPermission(orgId, 'bills') &&
-              existing().status != 'void' &&
+              (!('status' in existing()) || existing().status != 'void') &&
               isValidBill(incoming(), orgId) &&
-              incoming().orgId == existing().orgId &&
-              incoming().createdBy == existing().createdBy &&
-              incoming().createdAt == existing().createdAt &&
+              (!('orgId' in existing()) || incoming().orgId == existing().orgId) &&
+              (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
+              (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
               incoming().updatedAt == request.time &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',

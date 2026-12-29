@@ -487,7 +487,7 @@ export function BillDetailModal({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {bill.status !== 'void' && (
+            {(bill.status !== 'void' || currentUserRole === 'admin') && (
               <button
                 type="button"
                 onClick={() => onEditBill(bill)}

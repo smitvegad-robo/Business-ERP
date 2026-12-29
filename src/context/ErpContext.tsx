@@ -221,9 +221,12 @@ export interface CreateBillPayload {
   previousPendingAmount?: number;
   previousPendingBillIds?: string[];
   previousPendingBillNumbers?: string;
-  status: 'draft' | 'issued';
+  status: BillStatus;
+  amountPaid?: number;
   paymentReceivedBy?: string;
   paymentMethod?: PaymentMethod;
+  payments?: BillPaymentRecord[];
+  nextReminderDate?: string;
   notes: string;
 }
 
@@ -1872,17 +1875,46 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             )
           : '';
 
+      const sanitizedPayments: BillPaymentRecord[] | undefined =
+        payload.payments !== undefined
+          ? payload.payments
+              .slice(0, SCHEMA_LIMITS.maxPayments)
+              .filter((p) => p && Number.isFinite(Number(p.amount)) && Number(p.amount) > 0)
+              .map((p, idx) => ({
+                id:
+                  typeof p.id === 'string' && p.id.trim()
+                    ? p.id.trim().slice(0, 128)
+                    : makeSafeId(`pay_${idx + 1}`),
+                amount: roundCurrency(Math.max(0, Number(p.amount) || 0)),
+                date:
+                  typeof p.date === 'string' && SCHEMA_LIMITS.datePattern.test(p.date)
+                    ? p.date
+                    : SCHEMA_LIMITS.datePattern.test(payload.issueDate)
+                      ? payload.issueDate
+                      : getTodayIsoDate(),
+                receivedBy: sanitizeText(p.receivedBy, SCHEMA_LIMITS.paymentReceivedByMax),
+                paymentMethod: normalizePaymentMethod(p.paymentMethod),
+              }))
+          : undefined;
+
+      const requestedAmountPaid =
+        payload.amountPaid !== undefined && Number.isFinite(Number(payload.amountPaid))
+          ? Math.max(0, Number(payload.amountPaid))
+          : sanitizedPayments !== undefined
+            ? roundCurrency(sanitizedPayments.reduce((sum, p) => sum + p.amount, 0))
+            : existingBill.amountPaid;
+
       const calc = calculateBillTotals(
         payload.items,
         payload.discountType,
         payload.discountValue,
         payload.taxRate,
-        existingBill.amountPaid,
+        requestedAmountPaid,
         cleanPrevPendingAmount
       );
 
       let nextStatus: BillStatus = payload.status;
-      if (existingBill.status === 'void') {
+      if (payload.status === 'void') {
         nextStatus = 'void';
       } else if (payload.status === 'draft' && calc.amountPaid === 0) {
         nextStatus = 'draft';
@@ -1890,13 +1922,17 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         nextStatus = 'paid';
       } else if (calc.amountPaid > 0) {
         nextStatus = 'partially_paid';
+      } else if (payload.status === 'paid' && calc.totalAmount === 0) {
+        nextStatus = 'paid';
       } else {
         nextStatus = 'issued';
       }
 
       const nextReminderDate =
         nextStatus === 'issued' || nextStatus === 'partially_paid'
-          ? existingBill.nextReminderDate ||
+          ? (payload.nextReminderDate !== undefined
+              ? payload.nextReminderDate
+              : existingBill.nextReminderDate) ||
             addDaysToIsoDate(payload.dueDate, -Math.max(0, organization.reminderBeforeDays))
           : '';
 
@@ -1943,6 +1979,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           payload.paymentMethod !== undefined
             ? normalizePaymentMethod(payload.paymentMethod)
             : normalizePaymentMethod(existingBill.paymentMethod),
+        ...(sanitizedPayments !== undefined ? { payments: sanitizedPayments } : {}),
         notes: sanitizeMultilineText(payload.notes, SCHEMA_LIMITS.notesMax),
         nextReminderDate,
       };

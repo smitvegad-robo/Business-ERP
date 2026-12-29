@@ -34,7 +34,7 @@ const FILTER_TABS: Array<{ id: FilterKey; labelKey: TranslationKey }> = [
 ];
 
 export function BillsLedgerView({ onCreateBill, onSelectBill, onEditBill, onRemindBill }: BillsLedgerViewProps) {
-  const { bills, language, t } = useErp();
+  const { bills, currentUserRole, language, t } = useErp();
   const [filter, setFilter] = useState<FilterKey>('all');
   const [search, setSearch] = useState('');
   const carriedMap = useMemo(() => getCarriedForwardBillMap(bills), [bills]);
@@ -242,7 +242,7 @@ export function BillsLedgerView({ onCreateBill, onSelectBill, onEditBill, onRemi
                           <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>{t('common.view')}</span>
                         </button>
-                        {bill.status !== 'void' && (
+                        {(bill.status !== 'void' || currentUserRole === 'admin') && (
                           <button
                             type="button"
                             onClick={() => onEditBill(bill)}
@@ -407,7 +407,7 @@ export function BillsLedgerView({ onCreateBill, onSelectBill, onEditBill, onRemi
                               <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                               <span>{t('common.view')}</span>
                             </button>
-                            {bill.status !== 'void' && (
+                            {(bill.status !== 'void' || currentUserRole === 'admin') && (
                               <button
                                 type="button"
                                 onClick={() => onEditBill(bill)}

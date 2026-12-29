@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Package, Phone, Plus, Save, Trash2, UserPlus, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, Package, Phone, Plus, Save, Trash2, UserPlus, Users, UserCheck, X } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import type { Bill, BillLineItem, CurrencyCode, DiscountType, PaymentMethod } from '../types/erp';
+import type { Bill, BillLineItem, BillPaymentRecord, BillStatus, CurrencyCode, DiscountType, PaymentMethod } from '../types/erp';
 import {
   addDaysToIsoDate,
   calculateBillTotals,
@@ -12,10 +12,15 @@ import {
   formatPhoneNumbers,
   generateNextBillNumber,
   getCustomerPendingBills,
+  getEffectiveBillPayments,
   getTodayIsoDate,
   isWalkInCustomerId,
   normalizePaymentMethod,
   parsePhoneNumbers,
+  PAYMENT_METHOD_OPTIONS,
+  PAYMENT_RECEIVER_PRESETS,
+  formatPaymentMethodLabel,
+  formatPaymentReceiverPresetLabel,
   roundCurrency,
   SCHEMA_LIMITS,
   validateBillInput,
@@ -62,13 +67,101 @@ function initialPhonesFromString(raw?: string): string[] {
   return parsed.length > 0 ? parsed : [''];
 }
 
+function createEmptyPaymentRecord(defaultDate?: string): BillPaymentRecord {
+  return {
+    id: `pay_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    amount: 0,
+    date: defaultDate && SCHEMA_LIMITS.datePattern.test(defaultDate) ? defaultDate : getTodayIsoDate(),
+    receivedBy: '',
+    paymentMethod: '',
+  };
+}
+
+interface SmoothNumberInputProps {
+  id?: string;
+  value: number;
+  min?: string;
+  max?: string;
+  step?: string;
+  placeholder?: string;
+  className?: string;
+  'data-testid'?: string;
+  onChangeValue: (num: number) => void;
+}
+
+function SmoothNumberInput({
+  id,
+  value,
+  min,
+  max,
+  step = 'any',
+  placeholder,
+  className,
+  'data-testid': testId,
+  onChangeValue,
+}: SmoothNumberInputProps) {
+  const [text, setText] = useState<string>(() => (Number.isFinite(value) ? String(value) : ''));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setText(Number.isFinite(value) ? String(value) : '');
+    }
+  }, [value, focused]);
+
+  return (
+    <input
+      id={id}
+      data-testid={testId}
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      placeholder={placeholder}
+      value={text}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setText(raw);
+        if (raw.trim() === '') {
+          onChangeValue(0);
+          return;
+        }
+        const parsed = parseFloat(raw);
+        if (Number.isFinite(parsed)) {
+          onChangeValue(parsed);
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const parsed = parseFloat(text);
+        const safe = Number.isFinite(parsed) ? parsed : 0;
+        setText(String(safe));
+        onChangeValue(safe);
+      }}
+      className={className}
+    />
+  );
+}
+
 export function BillCreatorView({
   editingBill = null,
   preselectedCustomerId,
   onBillSaved,
   onCancelEdit,
 }: BillCreatorViewProps) {
-  const { organization, customers, bills, inventory, language, t, createBill, updateBill, createCustomer } = useErp();
+  const {
+    organization,
+    customers,
+    bills,
+    inventory,
+    language,
+    currentUserRole,
+    t,
+    createBill,
+    updateBill,
+    createCustomer,
+  } = useErp();
   const tr = useDynamicTranslator();
 
   const isEditing = Boolean(editingBill);
@@ -84,14 +177,26 @@ export function BillCreatorView({
       : editingBill.customerId
     : preselectedCustomerId || '';
   const initialCustomerObj = customers.find((c) => c.id === initialCustomerId) || null;
+  const initialIsWalkIn = editingBill
+    ? !initialCustomerObj
+    : !preselectedCustomerId;
+
+  const loadedBillKeyRef = useRef<string>(editingBill ? editingBill.id : '__new__');
+  const appliedPreselectedIdRef = useRef<string | undefined>(preselectedCustomerId);
 
   const [billNumber, setBillNumber] = useState(
     () => editingBill?.billNumber || generateNextBillNumber(defaultPrefix, bills)
   );
   const [billNumberEdited, setBillNumberEdited] = useState(false);
+  const [customerMode, setCustomerMode] = useState<'saved' | 'walkin'>(
+    initialIsWalkIn ? 'walkin' : 'saved'
+  );
   const [customerId, setCustomerId] = useState(initialCustomerId);
   const [manualCustomerName, setManualCustomerName] = useState(
     () => (editingBill && !initialCustomerObj ? editingBill.customerName : '')
+  );
+  const [customerEmail, setCustomerEmail] = useState(
+    () => (editingBill ? editingBill.customerEmail || '' : initialCustomerObj?.email || '')
   );
   const [saveToDirectory, setSaveToDirectory] = useState(false);
   const [customerPhones, setCustomerPhones] = useState<string[]>(() =>
@@ -121,6 +226,12 @@ export function BillCreatorView({
   const [discountType, setDiscountType] = useState<DiscountType>(editingBill?.discountType || 'fixed');
   const [discountValue, setDiscountValue] = useState<number>(editingBill?.discountValue ?? 0);
   const [taxRate, setTaxRate] = useState<number>(editingBill?.taxRate ?? defaultTax);
+  const [billStatus, setBillStatus] = useState<BillStatus>(editingBill?.status || 'issued');
+  const [amountPaid, setAmountPaid] = useState<number>(editingBill?.amountPaid ?? 0);
+  const [payments, setPayments] = useState<BillPaymentRecord[]>(() =>
+    editingBill ? getEffectiveBillPayments(editingBill) : []
+  );
+  const [paymentsEdited, setPaymentsEdited] = useState(false);
   const [paymentReceivedBy, setPaymentReceivedBy] = useState<string>(editingBill?.paymentReceivedBy || '');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(() =>
     normalizePaymentMethod(editingBill?.paymentMethod)
@@ -151,22 +262,68 @@ export function BillCreatorView({
   const [qcAddress, setQcAddress] = useState('');
   const [qcError, setQcError] = useState<string | null>(null);
 
-  // Re-sync form if editingBill changes
+  // Only initialize form state when switching to a DIFFERENT bill id.
+  // Never overwrite unsaved user edits when Firestore pushes snapshot updates
+  // to customers, bills, or organization settings.
   useEffect(() => {
-    if (!editingBill) return;
+    const nextKey = editingBill ? editingBill.id : '__new__';
+    if (loadedBillKeyRef.current === nextKey) return;
+    loadedBillKeyRef.current = nextKey;
+
+    if (!editingBill) {
+      setBillNumber(generateNextBillNumber(defaultPrefix, bills));
+      setBillNumberEdited(false);
+      const preMatch = preselectedCustomerId
+        ? customers.find((c) => c.id === preselectedCustomerId) || null
+        : null;
+      setCustomerMode(preMatch ? 'saved' : 'walkin');
+      setCustomerId(preMatch ? preMatch.id : '');
+      setManualCustomerName('');
+      setCustomerEmail(preMatch?.email || '');
+      setSaveToDirectory(false);
+      setCustomerPhones(initialPhonesFromString(preMatch?.phone));
+      setDivision(resolveDefaultDivision(organization?.defaultDivision));
+      setCustomerAddress(preMatch?.billingAddress || '');
+      setCurrency(defaultCurrency);
+      const today = getTodayIsoDate();
+      setIssueDate(today);
+      setPaymentTerms(
+        TERM_OPTIONS.find((t) => t.days === defaultTermsDays)?.label || `Net ${defaultTermsDays}`
+      );
+      setDueDate(addDaysToIsoDate(today, defaultTermsDays));
+      setItems([createEmptyItem()]);
+      setDiscountType('fixed');
+      setDiscountValue(0);
+      setTaxRate(defaultTax);
+      setBillStatus('issued');
+      setAmountPaid(0);
+      setPayments([]);
+      setPaymentsEdited(false);
+      setPaymentReceivedBy('');
+      setPaymentMethod('');
+      setAttachPreviousPending(false);
+      setSelectedPendingBillIds([]);
+      setManualPendingAmount(0);
+      setNotes('');
+      setError(null);
+      return;
+    }
+
     setBillNumber(editingBill.billNumber);
     const matchesDirectory =
       !isWalkInCustomerId(editingBill.customerId) &&
       customers.some((c) => c.id === editingBill.customerId);
+    setCustomerMode(matchesDirectory ? 'saved' : 'walkin');
     setCustomerId(matchesDirectory ? editingBill.customerId : '');
     setManualCustomerName(matchesDirectory ? '' : editingBill.customerName || '');
+    setCustomerEmail(editingBill.customerEmail || '');
     setSaveToDirectory(false);
     setCustomerPhones(initialPhonesFromString(editingBill.customerPhone));
     setDivision(editingBill.division || resolveDefaultDivision(organization?.defaultDivision));
     setCustomerAddress(editingBill.customerAddress || '');
     setCurrency(editingBill.currency);
     setIssueDate(editingBill.issueDate);
-    setPaymentTerms(editingBill.paymentTerms);
+    setPaymentTerms(editingBill.paymentTerms || 'Custom');
     setDueDate(editingBill.dueDate);
     setItems(
       editingBill.items.length > 0
@@ -176,6 +333,10 @@ export function BillCreatorView({
     setDiscountType(editingBill.discountType);
     setDiscountValue(editingBill.discountValue);
     setTaxRate(editingBill.taxRate);
+    setBillStatus(editingBill.status);
+    setAmountPaid(editingBill.amountPaid ?? 0);
+    setPayments(getEffectiveBillPayments(editingBill));
+    setPaymentsEdited(false);
     setPaymentReceivedBy(editingBill.paymentReceivedBy || '');
     setPaymentMethod(normalizePaymentMethod(editingBill.paymentMethod));
     const hasPrev = (editingBill.previousPendingAmount ?? 0) > 0;
@@ -186,7 +347,9 @@ export function BillCreatorView({
     setNotes(editingBill.notes);
     setError(null);
     setBillNumberEdited(true);
-  }, [editingBill, organization?.defaultDivision, customers]);
+    // Intentionally omit customers/bills/organization to prevent wiping active edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingBill?.id, preselectedCustomerId]);
 
   useEffect(() => {
     if (editingBill || billNumberEdited) return;
@@ -195,35 +358,66 @@ export function BillCreatorView({
 
   useEffect(() => {
     if (editingBill) return;
-    if (preselectedCustomerId) {
-      setCustomerId(preselectedCustomerId);
-      setManualCustomerName('');
-      setSaveToDirectory(false);
-      const match = customers.find((c) => c.id === preselectedCustomerId);
-      if (match) {
-        setCustomerPhones(initialPhonesFromString(match.phone));
-        setCustomerAddress(match.billingAddress || '');
-      }
-    }
+    if (!preselectedCustomerId || appliedPreselectedIdRef.current === preselectedCustomerId) return;
+    const match = customers.find((c) => c.id === preselectedCustomerId);
+    if (!match) return;
+    appliedPreselectedIdRef.current = preselectedCustomerId;
+    setCustomerMode('saved');
+    setCustomerId(match.id);
+    setManualCustomerName('');
+    setSaveToDirectory(false);
+    setCustomerEmail(match.email || '');
+    setCustomerPhones(initialPhonesFromString(match.phone));
+    setCustomerAddress(match.billingAddress || '');
   }, [editingBill, preselectedCustomerId, customers]);
 
   const selectedCustomer = useMemo(
-    () => customers.find((c) => c.id === customerId) || null,
-    [customers, customerId]
+    () => (customerMode === 'saved' ? customers.find((c) => c.id === customerId) || null : null),
+    [customerMode, customers, customerId]
   );
+
+  const handleSwitchCustomerMode = (mode: 'saved' | 'walkin') => {
+    setCustomerMode(mode);
+    setShowQuickCustomer(false);
+    if (mode === 'walkin') {
+      const prevSaved = customers.find((c) => c.id === customerId);
+      if (prevSaved && !manualCustomerName.trim()) {
+        setManualCustomerName(prevSaved.name);
+      }
+      setCustomerId('');
+      setAttachPreviousPending(false);
+      setSelectedPendingBillIds([]);
+    } else {
+      setSaveToDirectory(false);
+      if (!customerId && customers.length > 0 && !editingBill) {
+        const first = customers[0];
+        setCustomerId(first.id);
+        setCustomerEmail(first.email || '');
+        setCustomerPhones(initialPhonesFromString(first.phone));
+        setCustomerAddress(first.billingAddress || '');
+      }
+    }
+  };
 
   const handleCustomerSelect = (nextCustomerId: string) => {
     setCustomerId(nextCustomerId);
     setAttachPreviousPending(false);
     setSelectedPendingBillIds([]);
     setManualPendingAmount(0);
+    if (!nextCustomerId) {
+      setCustomerMode('walkin');
+      return;
+    }
+    setCustomerMode('saved');
     const match = customers.find((c) => c.id === nextCustomerId);
     if (match) {
       setManualCustomerName('');
       setSaveToDirectory(false);
+      setCustomerEmail(match.email || '');
       setCustomerPhones(initialPhonesFromString(match.phone));
       setCustomerAddress(match.billingAddress || '');
     } else {
+      setCustomerEmail('');
       setCustomerPhones(['']);
       setCustomerAddress('');
     }
@@ -322,11 +516,80 @@ export function BillCreatorView({
         discountType,
         discountValue,
         taxRate,
-        editingBill?.amountPaid ?? 0,
+        editingBill ? amountPaid : 0,
         attachedPendingSummary.amount
       ),
-    [items, discountType, discountValue, taxRate, editingBill?.amountPaid, attachedPendingSummary.amount]
+    [items, discountType, discountValue, taxRate, editingBill, amountPaid, attachedPendingSummary.amount]
   );
+
+  const syncTotalsFromPayments = (next: BillPaymentRecord[]) => {
+    const nextSum = roundCurrency(
+      next.reduce((sum, r) => sum + (Number.isFinite(Number(r.amount)) ? Math.max(0, Number(r.amount)) : 0), 0)
+    );
+    setAmountPaid(nextSum);
+    const last = next.length > 0 ? next[next.length - 1] : null;
+    if (last) {
+      if (last.receivedBy) setPaymentReceivedBy(last.receivedBy);
+      if (last.paymentMethod) setPaymentMethod(normalizePaymentMethod(last.paymentMethod));
+    }
+    if (billStatus !== 'void') {
+      if (nextSum <= 0) {
+        setBillStatus(editingBill?.status === 'draft' ? 'draft' : 'issued');
+      } else if (nextSum >= totals.totalAmount && totals.totalAmount > 0) {
+        setBillStatus('paid');
+      } else {
+        setBillStatus('partially_paid');
+      }
+    }
+  };
+
+  const handlePaymentRowChange = (
+    payId: string,
+    field: keyof BillPaymentRecord,
+    value: string | number
+  ) => {
+    setPaymentsEdited(true);
+    const next = payments.map((row) => (row.id === payId ? { ...row, [field]: value } : row));
+    setPayments(next);
+    syncTotalsFromPayments(next);
+  };
+
+  const handleAddPaymentRow = () => {
+    setPaymentsEdited(true);
+    setPayments((prev) => [...prev, createEmptyPaymentRecord(getTodayIsoDate())]);
+  };
+
+  const handleRemovePaymentRow = (payId: string) => {
+    setPaymentsEdited(true);
+    const next = payments.filter((row) => row.id !== payId);
+    setPayments(next);
+    syncTotalsFromPayments(next);
+  };
+
+  const handleDirectAmountPaidChange = (nextVal: number) => {
+    const safe = Math.max(0, Number.isFinite(nextVal) ? roundCurrency(nextVal) : 0);
+    setAmountPaid(safe);
+    if (billStatus !== 'void') {
+      if (safe <= 0) {
+        setBillStatus(billStatus === 'draft' ? 'draft' : 'issued');
+      } else if (totals.totalAmount > 0 && safe >= totals.totalAmount) {
+        setBillStatus('paid');
+      } else {
+        setBillStatus('partially_paid');
+      }
+    }
+  };
+
+  const handleStatusSelectChange = (nextStatus: BillStatus) => {
+    setBillStatus(nextStatus);
+    if (nextStatus === 'paid' && totals.totalAmount > 0 && amountPaid < totals.totalAmount) {
+      setAmountPaid(totals.totalAmount);
+    } else if (nextStatus === 'draft' && amountPaid > 0) {
+      setAmountPaid(0);
+    } else if (nextStatus === 'issued' && amountPaid > 0) {
+      setAmountPaid(0);
+    }
+  };
 
   const handleTermSelect = (termLabel: string) => {
     setPaymentTerms(termLabel);
@@ -338,9 +601,11 @@ export function BillCreatorView({
 
   const handleIssueDateChange = (nextIssue: string) => {
     setIssueDate(nextIssue);
-    const match = TERM_OPTIONS.find((t) => t.label === paymentTerms);
-    if (match) {
-      setDueDate(addDaysToIsoDate(nextIssue, match.days));
+    if (!editingBill) {
+      const match = TERM_OPTIONS.find((t) => t.label === paymentTerms);
+      if (match) {
+        setDueDate(addDaysToIsoDate(nextIssue, match.days));
+      }
     }
   };
 
@@ -429,8 +694,10 @@ export function BillCreatorView({
         billingAddress: qcAddress,
         taxId: '',
       });
+      setCustomerMode('saved');
       setCustomerId(created.id);
       setManualCustomerName('');
+      setCustomerEmail(created.email || '');
       setSaveToDirectory(false);
       setCustomerPhones(initialPhonesFromString(created.phone));
       setCustomerAddress(created.billingAddress || '');
@@ -445,7 +712,7 @@ export function BillCreatorView({
     }
   };
 
-  const handleSubmit = async (status: 'draft' | 'issued') => {
+  const handleSubmit = async (submitStatus: BillStatus) => {
     setError(null);
     const cleanManualName = manualCustomerName.trim();
     const customerLabel = selectedCustomer
@@ -456,8 +723,10 @@ export function BillCreatorView({
 
     let resolvedCustomerId = selectedCustomer
       ? selectedCustomer.id
-      : editingBill?.customerId || createWalkInCustomerId();
-    const resolvedCustomerEmail = selectedCustomer?.email ?? editingBill?.customerEmail ?? '';
+      : editingBill && isWalkInCustomerId(editingBill.customerId)
+        ? editingBill.customerId
+        : createWalkInCustomerId();
+    const resolvedCustomerEmail = customerEmail.trim();
 
     if (!customerLabel) {
       setError('Enter a customer name or select a customer from your directory.');
@@ -527,7 +796,19 @@ export function BillCreatorView({
         previousPendingAmount: attachedPendingSummary.amount,
         previousPendingBillIds: attachedPendingSummary.billIds,
         previousPendingBillNumbers: attachedPendingSummary.billNumbers,
-        status,
+        status: submitStatus,
+        ...(editingBill
+          ? {
+              amountPaid: totals.amountPaid,
+              ...(paymentsEdited
+                ? {
+                    payments: payments.filter(
+                      (p) => Number.isFinite(Number(p.amount)) && Number(p.amount) > 0
+                    ),
+                  }
+                : {}),
+            }
+          : {}),
         paymentReceivedBy,
         paymentMethod,
         notes,
@@ -537,7 +818,10 @@ export function BillCreatorView({
         const updated = await updateBill(editingBill, payload);
         onBillSaved(updated);
       } else {
-        const created = await createBill(payload);
+        const created = await createBill({
+          ...payload,
+          status: submitStatus === 'draft' ? 'draft' : 'issued',
+        });
         onBillSaved(created);
       }
     } catch (err) {
@@ -547,14 +831,18 @@ export function BillCreatorView({
     }
   };
 
-  const previewStatus = editingBill
-    ? editingBill.status === 'void'
+  const previewStatus: BillStatus = editingBill
+    ? billStatus === 'void'
       ? 'void'
-      : totals.balanceDue <= 0 && totals.totalAmount > 0 && totals.amountPaid >= totals.totalAmount
-        ? 'paid'
-        : totals.amountPaid > 0
-          ? 'partially_paid'
-          : editingBill.status
+      : billStatus === 'draft' && totals.amountPaid === 0
+        ? 'draft'
+        : totals.balanceDue <= 0 && totals.totalAmount > 0 && totals.amountPaid >= totals.totalAmount
+          ? 'paid'
+          : totals.amountPaid > 0
+            ? 'partially_paid'
+            : billStatus === 'paid' && totals.totalAmount === 0
+              ? 'paid'
+              : 'issued'
     : 'issued';
 
   return (
@@ -611,11 +899,36 @@ export function BillCreatorView({
 
         {/* Customer & Invoice Metadata */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="sm:col-span-2">
-            <div className="flex items-center justify-between mb-1">
-              <label htmlFor="bill-customer" className="block text-xs font-medium text-slate-700">
-                {t('common.customer')}
-              </label>
+          <div className="sm:col-span-2 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg" role="group" aria-label="Customer type">
+                <button
+                  type="button"
+                  data-testid="customer-mode-saved-btn"
+                  onClick={() => handleSwitchCustomerMode('saved')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                    customerMode === 'saved'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span><TText text="Saved Customer" /></span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="customer-mode-walkin-btn"
+                  onClick={() => handleSwitchCustomerMode('walkin')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                    customerMode === 'walkin'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span><TText text="Walk-in Customer" /></span>
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowQuickCustomer((v) => !v)}
@@ -627,24 +940,30 @@ export function BillCreatorView({
                 </span>
               </button>
             </div>
-            <select
-              id="bill-customer"
-              data-testid="bill-customer-select"
-              value={customerId}
-              onChange={(e) => handleCustomerSelect(e.target.value)}
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-            >
-              <option value="">{t('complaints.walkInOption')}</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {tr(c.name)}
-                  {c.company ? ` — ${tr(c.company)}` : ''}
-                </option>
-              ))}
-            </select>
 
-            {!selectedCustomer && (
-              <div className="mt-3 space-y-2">
+            {customerMode === 'saved' ? (
+              <div>
+                <label htmlFor="bill-customer" className="block text-xs font-medium text-slate-700 mb-1">
+                  {t('common.customer')}
+                </label>
+                <select
+                  id="bill-customer"
+                  data-testid="bill-customer-select"
+                  value={customerId}
+                  onChange={(e) => handleCustomerSelect(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  <option value="">{t('complaints.walkInOption')}</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {tr(c.name)}
+                      {c.company ? ` — ${tr(c.company)}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="space-y-2">
                 <div>
                   <label htmlFor="bill-customer-name" className="block text-xs font-medium text-slate-700 mb-1">
                     {t('complaints.customerNameLabel')}
@@ -924,6 +1243,21 @@ export function BillCreatorView({
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
+
+          <div className="sm:col-span-2">
+            <label htmlFor="bill-customer-email" className="block text-xs font-medium text-slate-700 mb-1">
+              {t('auth.email')} ({t('common.optional')})
+            </label>
+            <input
+              id="bill-customer-email"
+              type="email"
+              maxLength={SCHEMA_LIMITS.emailMax}
+              value={customerEmail}
+              onChange={(e) => setCustomerEmail(e.target.value)}
+              placeholder="customer@example.com"
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
         </div>
 
         {/* Line Items */}
@@ -1016,13 +1350,12 @@ export function BillCreatorView({
                       <label htmlFor={`item-qty-${item.id}`} className="block text-xs text-slate-500 mb-1">
                         {t('billForm.qty')}
                       </label>
-                      <input
+                      <SmoothNumberInput
                         id={`item-qty-${item.id}`}
-                        type="number"
                         min="0.01"
                         step="any"
                         value={item.quantity}
-                        onChange={(e) => updateLineItem(item.id, 'quantity', parseFloat(e.target.value) || 0)}
+                        onChangeValue={(num) => updateLineItem(item.id, 'quantity', num)}
                         className="w-full px-2.5 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                       />
                     </div>
@@ -1031,13 +1364,12 @@ export function BillCreatorView({
                       <label htmlFor={`item-price-${item.id}`} className="block text-xs text-slate-500 mb-1">
                         {t('inventory.unitPrice')}
                       </label>
-                      <input
+                      <SmoothNumberInput
                         id={`item-price-${item.id}`}
-                        type="number"
                         min="0"
                         step="0.01"
                         value={item.unitPrice}
-                        onChange={(e) => updateLineItem(item.id, 'unitPrice', parseFloat(e.target.value) || 0)}
+                        onChangeValue={(num) => updateLineItem(item.id, 'unitPrice', num)}
                         className="w-full px-2.5 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                       />
                     </div>
@@ -1097,13 +1429,12 @@ export function BillCreatorView({
             <label htmlFor="bill-discount-val" className="block text-xs font-medium text-slate-700 mb-1">
               <TText text="Discount Value" />
             </label>
-            <input
+            <SmoothNumberInput
               id="bill-discount-val"
-              type="number"
               min="0"
               step="0.01"
               value={discountValue}
-              onChange={(e) => setDiscountValue(parseFloat(e.target.value) || 0)}
+              onChangeValue={setDiscountValue}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
@@ -1112,14 +1443,13 @@ export function BillCreatorView({
             <label htmlFor="bill-tax-rate" className="block text-xs font-medium text-slate-700 mb-1">
               {t('billForm.tax')} (%)
             </label>
-            <input
+            <SmoothNumberInput
               id="bill-tax-rate"
-              type="number"
               min="0"
               max="100"
               step="0.01"
               value={taxRate}
-              onChange={(e) => setTaxRate(parseFloat(e.target.value) || 0)}
+              onChangeValue={setTaxRate}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
@@ -1249,14 +1579,13 @@ export function BillCreatorView({
                       >
                         {t('bills.previousPendingAmount')} ({currency})
                       </label>
-                      <input
+                      <SmoothNumberInput
                         id="manual-previous-pending-input"
                         data-testid="manual-previous-pending-input"
-                        type="number"
                         min="0"
                         step="0.01"
                         value={manualPendingAmount}
-                        onChange={(e) => setManualPendingAmount(Math.max(0, parseFloat(e.target.value) || 0))}
+                        onChangeValue={(num) => setManualPendingAmount(Math.max(0, num))}
                         className="w-full px-3 py-1.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                       />
                     </div>
@@ -1271,11 +1600,179 @@ export function BillCreatorView({
             )}
           </div>
 
-          <div className="sm:col-span-3 pt-2 border-t border-slate-100 space-y-2.5">
+          <div className="sm:col-span-3 pt-2 border-t border-slate-100 space-y-3">
             <div className="flex items-center justify-between">
               <p className="text-xs font-semibold text-slate-800">{t('bills.paymentDetailsSection')}</p>
               <span className="text-[11px] text-slate-400">{t('common.optional')}</span>
             </div>
+
+            {isEditing && (
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="bill-edit-status" className="block text-xs font-medium text-slate-700 mb-1">
+                      <TText text="Bill Status" />
+                    </label>
+                    <select
+                      id="bill-edit-status"
+                      data-testid="bill-edit-status-select"
+                      value={billStatus}
+                      onChange={(e) => handleStatusSelectChange(e.target.value as BillStatus)}
+                      className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    >
+                      <option value="draft">{t('bills.draft')}</option>
+                      <option value="issued">{t('bills.unpaid')}</option>
+                      <option value="partially_paid">{t('bills.partial')}</option>
+                      <option value="paid">{t('bills.paid')}</option>
+                      {(currentUserRole === 'admin' || editingBill?.status === 'void') && (
+                        <option value="void">{t('bills.void')}</option>
+                      )}
+                    </select>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="bill-edit-amount-paid" className="block text-xs font-medium text-slate-700">
+                        <TText text="Amount Paid" /> ({currency})
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleDirectAmountPaidChange(totals.totalAmount)}
+                          className="text-[11px] font-medium text-green-700 hover:underline"
+                        >
+                          <TText text="Full" />
+                        </button>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => handleDirectAmountPaidChange(0)}
+                          className="text-[11px] font-medium text-slate-500 hover:underline"
+                        >
+                          0
+                        </button>
+                      </div>
+                    </div>
+                    <SmoothNumberInput
+                      id="bill-edit-amount-paid"
+                      data-testid="bill-edit-amount-paid-input"
+                      min="0"
+                      step="0.01"
+                      value={amountPaid}
+                      onChangeValue={handleDirectAmountPaidChange}
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+                </div>
+
+                {/* Inline Editable Payment History Entries */}
+                <div className="pt-2 border-t border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-700">
+                      <TText text="Payment Entries" /> ({payments.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleAddPaymentRow}
+                      className="px-2.5 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md inline-flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" aria-hidden="true" />
+                      <span><TText text="Add Payment Entry" /></span>
+                    </button>
+                  </div>
+
+                  {payments.length > 0 && (
+                    <div className="space-y-2">
+                      {payments.map((row, idx) => (
+                        <div
+                          key={row.id}
+                          className="grid grid-cols-12 gap-2 items-end p-2.5 bg-white border border-slate-200 rounded-lg"
+                        >
+                          <div className="col-span-6 sm:col-span-3">
+                            <label htmlFor={`edit-pay-date-${row.id}`} className="block text-[11px] text-slate-500 mb-0.5">
+                              {t('bills.paymentDate')}
+                            </label>
+                            <input
+                              id={`edit-pay-date-${row.id}`}
+                              type="date"
+                              value={row.date}
+                              onChange={(e) => handlePaymentRowChange(row.id, 'date', e.target.value)}
+                              className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
+                          </div>
+                          <div className="col-span-6 sm:col-span-3">
+                            <label htmlFor={`edit-pay-amt-${row.id}`} className="block text-[11px] text-slate-500 mb-0.5">
+                              <TText text="Amount" /> #{idx + 1}
+                            </label>
+                            <SmoothNumberInput
+                              id={`edit-pay-amt-${row.id}`}
+                              min="0"
+                              step="0.01"
+                              value={row.amount}
+                              onChangeValue={(num) => handlePaymentRowChange(row.id, 'amount', num)}
+                              className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
+                          </div>
+                          <div className="col-span-6 sm:col-span-3">
+                            <label htmlFor={`edit-pay-rcv-${row.id}`} className="block text-[11px] text-slate-500 mb-0.5">
+                              {t('bills.moneyReceivedBy')}
+                            </label>
+                            <input
+                              id={`edit-pay-rcv-${row.id}`}
+                              type="text"
+                              list="bill-payment-receivers-list"
+                              maxLength={SCHEMA_LIMITS.paymentReceivedByMax}
+                              value={row.receivedBy}
+                              onChange={(e) => handlePaymentRowChange(row.id, 'receivedBy', e.target.value)}
+                              placeholder={tr('Name')}
+                              className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            />
+                          </div>
+                          <div className="col-span-5 sm:col-span-2">
+                            <label htmlFor={`edit-pay-method-${row.id}`} className="block text-[11px] text-slate-500 mb-0.5">
+                              {t('bills.paymentMethod')}
+                            </label>
+                            <select
+                              id={`edit-pay-method-${row.id}`}
+                              value={normalizePaymentMethod(row.paymentMethod)}
+                              onChange={(e) =>
+                                handlePaymentRowChange(row.id, 'paymentMethod', normalizePaymentMethod(e.target.value))
+                              }
+                              className="w-full px-1.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            >
+                              <option value="">—</option>
+                              {PAYMENT_METHOD_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {formatPaymentMethodLabel(opt.value, language)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="col-span-1 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePaymentRow(row.id)}
+                              aria-label={`Remove payment entry ${idx + 1}`}
+                              className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                      <datalist id="bill-payment-receivers-list">
+                        {PAYMENT_RECEIVER_PRESETS.map((preset) => (
+                          <option key={preset} value={preset}>
+                            {formatPaymentReceiverPresetLabel(preset, language)}
+                          </option>
+                        ))}
+                      </datalist>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             <PaymentCollectionFields
               idPrefix="bill-form"
               resetKey={editingBill?.id || 'new'}
@@ -1324,9 +1821,7 @@ export function BillCreatorView({
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() =>
-                  void handleSubmit(editingBill?.status === 'draft' ? 'draft' : 'issued')
-                }
+                onClick={() => void handleSubmit(billStatus)}
                 className="px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Save className="w-4 h-4" aria-hidden="true" />
@@ -1390,7 +1885,7 @@ export function BillCreatorView({
             status: previewStatus,
             paymentReceivedBy,
             paymentMethod,
-            payments: editingBill?.payments || [],
+            payments: editingBill ? payments : [],
             createdAt: editingBill?.createdAt,
           }}
         />

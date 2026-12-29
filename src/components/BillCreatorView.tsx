@@ -1800,8 +1800,35 @@ export function BillCreatorView({
         </div>
 
         {error && (
-          <div role="alert" className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">
-            <TText text={error} />
+          <div
+            role="alert"
+            className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700 break-words whitespace-pre-wrap"
+          >
+            {(() => {
+              try {
+                const parsed = JSON.parse(error) as {
+                  error?: string;
+                  operationType?: string;
+                  path?: string | null;
+                  authInfo?: { email?: string | null };
+                };
+                if (parsed && typeof parsed.error === 'string') {
+                  const parts = [parsed.error];
+                  if (parsed.operationType || parsed.path) {
+                    parts.push(
+                      `Action: ${parsed.operationType || 'write'}${parsed.path ? ` (${parsed.path})` : ''}`
+                    );
+                  }
+                  if (parsed.authInfo?.email) {
+                    parts.push(`Account: ${parsed.authInfo.email}`);
+                  }
+                  return parts.join('\n');
+                }
+              } catch {
+                // Plain validation or runtime error message
+              }
+              return <TText text={error} />;
+            })()}
           </div>
         )}
 

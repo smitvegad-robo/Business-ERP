@@ -2012,10 +2012,99 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         showToast(`Bill ${patch.billNumber} updated in shared ledger.${invSuffix}`);
         return updatedObj;
       } catch (err) {
+        let diag = '';
+        const errCode =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (errCode === 'permission-denied' || errMsg.toLowerCase().includes('insufficient permissions')) {
+          const parts: string[] = [];
+          try {
+            if (user?.uid) {
+              const mSnap = await getDoc(doc(db, 'organizations', activeOrgId, 'members', user.uid));
+              if (mSnap.exists()) {
+                const md = mSnap.data();
+                const perms = md.permissions;
+                const permsKind =
+                  !('permissions' in md)
+                    ? 'missing'
+                    : perms === null
+                      ? 'null'
+                      : typeof perms === 'object'
+                        ? `map(bills=${JSON.stringify((perms as Record<string, unknown>).bills)},inv=${JSON.stringify((perms as Record<string, unknown>).inventory)})`
+                        : typeof perms;
+                parts.push(
+                  `member=exists(role=${JSON.stringify(md.role)},uidMatch=${String(md.uid === user.uid)},authMatch=${String(auth?.currentUser?.uid === user.uid)},orgMatch=${String(md.orgId === activeOrgId)},perms=${permsKind})`
+                );
+              } else {
+                parts.push(`member=MISSING(${user.uid})`);
+              }
+            }
+          } catch (mErr) {
+            parts.push(`memberReadErr=${mErr instanceof Error ? mErr.message : String(mErr)}`);
+          }
+          try {
+            const bSnap = await getDoc(doc(db, 'organizations', activeOrgId, 'bills', existingBill.id));
+            if (bSnap.exists()) {
+              const bd = bSnap.data();
+              const requiredKeys = [
+                'orgId', 'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+                'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',
+                'items', 'subtotal', 'discountType', 'discountValue', 'discountAmount', 'taxRate',
+                'taxAmount', 'totalAmount', 'amountPaid', 'balanceDue', 'status', 'notes',
+                'reminderCount', 'lastReminderAt', 'nextReminderDate', 'createdBy', 'createdAt', 'updatedAt',
+              ];
+              const allowedKeys = new Set([
+                ...requiredKeys,
+                'previousPendingAmount', 'previousPendingBillIds', 'previousPendingBillNumbers',
+                'paymentReceivedBy', 'paymentMethod', 'payments',
+              ]);
+              const mergedKeys = new Set([...Object.keys(bd), ...Object.keys(patch), 'updatedAt']);
+              const missingKeys = requiredKeys.filter((k) => !mergedKeys.has(k));
+              const extraKeys = [...mergedKeys].filter((k) => !allowedKeys.has(k));
+              parts.push(
+                `bill=(status=${JSON.stringify(bd.status)},orgMatch=${String(bd.orgId === activeOrgId)},cAtTs=${String(bd.createdAt instanceof Timestamp)},cByOk=${String(typeof bd.createdBy === 'string' && SCHEMA_LIMITS.idPattern.test(bd.createdBy))},custIdOk=${String(SCHEMA_LIMITS.idPattern.test(patch.customerId))},missing=${missingKeys.length ? missingKeys.join(',') : 'none'},extra=${extraKeys.length ? extraKeys.join(',') : 'none'})`
+              );
+              parts.push(
+                `write=(status=${JSON.stringify(patch.status)},total=${patch.totalAmount},paid=${patch.amountPaid},bal=${patch.balanceDue},items=${patch.items.length},payLen=${sanitizedPayments ? sanitizedPayments.length : 'skip'},invChanges=${changedItems.length})`
+              );
+            } else {
+              parts.push('bill=MISSING');
+            }
+          } catch (bErr) {
+            parts.push(`billReadErr=${bErr instanceof Error ? bErr.message : String(bErr)}`);
+          }
+          if (changedItems.length > 0) {
+            const invChecks: string[] = [];
+            for (const change of changedItems.slice(0, 3)) {
+              try {
+                const iSnap = await getDoc(doc(db, 'organizations', activeOrgId, 'inventory', change.item.id));
+                if (iSnap.exists()) {
+                  const idata = iSnap.data();
+                  invChecks.push(
+                    `${change.item.id}(orgMatch=${String(idata.orgId === activeOrgId)},qty=${String(change.nextQuantity)},cAtTs=${String(idata.createdAt instanceof Timestamp)})`
+                  );
+                } else {
+                  invChecks.push(`${change.item.id}(MISSING)`);
+                }
+              } catch (iErr) {
+                invChecks.push(`${change.item.id}(err=${iErr instanceof Error ? iErr.message : String(iErr)})`);
+              }
+            }
+            parts.push(`inv=[${invChecks.join(';')}]`);
+          }
+          diag = parts.join(' | ');
+          console.error('updateBill permission-denied diagnostics:', diag);
+        }
+        if (diag) {
+          const baseErr = err instanceof Error ? err.message : String(err);
+          handleFirestoreError(new Error(`${baseErr} [${diag}]`), OperationType.UPDATE, path);
+        }
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
-    [activeOrgId, organization, inventory, showToast]
+    [activeOrgId, organization, inventory, user?.uid, showToast]
   );
 
   const issueDraftBill = useCallback(

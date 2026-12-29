@@ -21,6 +21,7 @@ service cloud.firestore {
 
     function isBootstrapAdmin() {
       return isVerifiedUser() &&
+        'email' in request.auth.token &&
         request.auth.token.email is string &&
         request.auth.token.email.lower() == 'smitkvegad@gmail.com';
     }
@@ -70,7 +71,8 @@ service cloud.firestore {
       return isVerifiedUser() && (
         isBootstrapAdmin() ||
         (exists(memberDocPath(orgId, request.auth.uid)) &&
-          (get(memberDocPath(orgId, request.auth.uid)).data.role == 'admin' ||
+          (('role' in get(memberDocPath(orgId, request.auth.uid)).data &&
+              get(memberDocPath(orgId, request.auth.uid)).data.role == 'admin') ||
             ('admin' in request.auth.token && request.auth.token.admin == true)))
       );
     }
@@ -897,19 +899,26 @@ service cloud.firestore {
           hasPermission(orgId, 'inventory');
         allow update: if isVerifiedUser() &&
           isValidId(orgId) &&
-          isValidId(itemId) &&
-          isValidInventoryItem(incoming(), orgId) &&
-          incoming().orgId == existing().orgId &&
-          incoming().createdBy == existing().createdBy &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time && (
-            // Action: Automatic stock deduction from sales bills or complaint part replacements
+          isValidId(itemId) && (
+            // Action: Automatic stock deduction/restoration from bills or complaint part replacements
             (
               (hasPermission(orgId, 'inventory') || hasPermission(orgId, 'bills') || hasPermission(orgId, 'complaints')) &&
+              incoming().orgId == orgId &&
+              isValidId(incoming().orgId) &&
+              (!('orgId' in existing()) || incoming().orgId == existing().orgId) &&
+              (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
+              (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+              incoming().updatedAt == request.time &&
+              incoming().quantity is number && incoming().quantity >= 0 && incoming().quantity <= 1000000 &&
               incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt'])
             ) ||
             // Action: Full inventory catalog edits (requires inventory permission)
             (
+              isValidInventoryItem(incoming(), orgId) &&
+              (!('orgId' in existing()) || incoming().orgId == existing().orgId) &&
+              (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
+              (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+              incoming().updatedAt == request.time &&
               hasPermission(orgId, 'inventory') &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'sku', 'category', 'unit', 'unitPrice',

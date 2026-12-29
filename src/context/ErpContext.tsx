@@ -2027,6 +2027,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         const errMsg = err instanceof Error ? err.message : String(err);
         if (errCode === 'permission-denied' || errMsg.toLowerCase().includes('insufficient permissions')) {
           const parts: string[] = [];
+          parts.push(`ev=${String(auth?.currentUser?.emailVerified)}|prov=${auth?.currentUser?.providerData?.map((p) => p.providerId).join(',') || 'none'}`);
           try {
             if (user?.uid) {
               const mSnap = await getDoc(doc(db, 'organizations', activeOrgId, 'members', user.uid));
@@ -2042,14 +2043,14 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
                         ? `map(bills=${JSON.stringify((perms as Record<string, unknown>).bills)},inv=${JSON.stringify((perms as Record<string, unknown>).inventory)})`
                         : typeof perms;
                 parts.push(
-                  `member=exists(role=${JSON.stringify(md.role)},uidMatch=${String(md.uid === user.uid)},orgMatch=${String(md.orgId === activeOrgId)},perms=${permsKind})`
+                  `m=exists(role=${JSON.stringify(md.role)},uidOk=${String(md.uid === user.uid)},orgOk=${String(md.orgId === activeOrgId)},p=${permsKind})`
                 );
               } else {
-                parts.push(`member=MISSING(${user.uid})`);
+                parts.push(`m=MISSING(${user.uid})`);
               }
             }
           } catch (mErr) {
-            parts.push(`memberReadErr=${mErr instanceof Error ? mErr.message : String(mErr)}`);
+            parts.push(`mErr=${mErr instanceof Error ? mErr.message : String(mErr)}`);
           }
           try {
             const bSnap = await getDoc(doc(db, 'organizations', activeOrgId, 'bills', existingBill.id));
@@ -2057,26 +2058,60 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
               const bd = bSnap.data();
               const merged: Record<string, unknown> = { ...bd, ...patch };
               const bad: string[] = [];
-              if (typeof merged.billNumber !== 'string' || merged.billNumber.length < 1 || merged.billNumber.length > 40) bad.push(`billNumber:${typeof merged.billNumber}`);
+              const numOk = (v: unknown, max = 1_000_000_000) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max;
+              const strMax = (v: unknown, max: number) => typeof v === 'string' && v.length <= max;
+              const strReq = (v: unknown, max: number) => typeof v === 'string' && v.length >= 1 && v.length <= max;
+              if (merged.orgId !== activeOrgId || typeof merged.orgId !== 'string' || !SCHEMA_LIMITS.idPattern.test(merged.orgId)) bad.push(`orgId`);
+              if (!strReq(merged.billNumber, 40)) bad.push(`billNumber:${typeof merged.billNumber}`);
               if (typeof merged.customerId !== 'string' || !SCHEMA_LIMITS.idPattern.test(merged.customerId)) bad.push(`customerId:${String(merged.customerId)}`);
-              if (typeof merged.customerName !== 'string' || merged.customerName.length < 1 || merged.customerName.length > 120) bad.push(`customerName:${typeof merged.customerName}`);
+              if (!strReq(merged.customerName, 120)) bad.push(`customerName:${typeof merged.customerName}`);
+              if (!strMax(merged.customerEmail, 254)) bad.push(`customerEmail:${typeof merged.customerEmail}`);
+              if (!strMax(merged.customerPhone, 120)) bad.push(`customerPhone:${typeof merged.customerPhone}`);
+              if (!strMax(merged.customerAddress, 300)) bad.push(`customerAddress:${typeof merged.customerAddress}`);
+              if (!strMax(merged.division, 80)) bad.push(`division:${typeof merged.division}`);
+              if (typeof merged.currency !== 'string' || !['USD', 'EUR', 'GBP', 'INR', 'CAD', 'AUD'].includes(merged.currency)) bad.push(`currency:${JSON.stringify(merged.currency)}`);
               if (typeof merged.issueDate !== 'string' || !SCHEMA_LIMITS.datePattern.test(merged.issueDate)) bad.push(`issueDate:${String(merged.issueDate)}`);
               if (typeof merged.dueDate !== 'string' || !SCHEMA_LIMITS.datePattern.test(merged.dueDate)) bad.push(`dueDate:${String(merged.dueDate)}`);
+              if (!strMax(merged.paymentTerms, 40)) bad.push(`paymentTerms:${typeof merged.paymentTerms}`);
               if (!Array.isArray(merged.items) || merged.items.length < 1 || merged.items.length > 50 || typeof merged.items[0] !== 'object' || merged.items[0] === null) bad.push(`items:${typeof merged.items}`);
-              if (typeof merged.reminderCount !== 'number') bad.push(`reminderCount:${typeof merged.reminderCount}`);
-              if (typeof merged.lastReminderAt !== 'string' || merged.lastReminderAt.length > 40) bad.push(`lastReminderAt:${typeof merged.lastReminderAt}`);
-              if (typeof merged.nextReminderDate !== 'string' || (merged.nextReminderDate !== '' && !SCHEMA_LIMITS.datePattern.test(merged.nextReminderDate))) bad.push(`nextReminderDate:${JSON.stringify(merged.nextReminderDate)}`);
+              if (!numOk(merged.subtotal)) bad.push(`subtotal:${String(merged.subtotal)}`);
+              if (typeof merged.discountType !== 'string' || !['fixed', 'percent'].includes(merged.discountType)) bad.push(`discountType:${JSON.stringify(merged.discountType)}`);
+              if (!numOk(merged.discountValue)) bad.push(`discountValue:${String(merged.discountValue)}`);
+              if (!numOk(merged.discountAmount)) bad.push(`discountAmount:${String(merged.discountAmount)}`);
+              if (!numOk(merged.taxRate, 100)) bad.push(`taxRate:${String(merged.taxRate)}`);
+              if (!numOk(merged.taxAmount)) bad.push(`taxAmount:${String(merged.taxAmount)}`);
+              if ('previousPendingAmount' in merged && !numOk(merged.previousPendingAmount)) bad.push(`prevAmt:${String(merged.previousPendingAmount)}`);
+              if ('previousPendingBillIds' in merged && (!Array.isArray(merged.previousPendingBillIds) || merged.previousPendingBillIds.length > 50 || (merged.previousPendingBillIds.length > 0 && (typeof merged.previousPendingBillIds[0] !== 'string' || !SCHEMA_LIMITS.idPattern.test(merged.previousPendingBillIds[0]))))) bad.push(`prevIds`);
+              if ('previousPendingBillNumbers' in merged && !strMax(merged.previousPendingBillNumbers, 200)) bad.push(`prevNums`);
+              if (!numOk(merged.totalAmount)) bad.push(`total:${String(merged.totalAmount)}`);
+              if (!numOk(merged.amountPaid) || (numOk(merged.totalAmount) && (merged.amountPaid as number) > (merged.totalAmount as number) + 0.01)) bad.push(`paid:${String(merged.amountPaid)}`);
+              if (!numOk(merged.balanceDue) || (numOk(merged.totalAmount) && (merged.balanceDue as number) > (merged.totalAmount as number) + 0.01)) bad.push(`bal:${String(merged.balanceDue)}`);
+              if (typeof merged.status !== 'string' || !['draft', 'issued', 'partially_paid', 'paid', 'void'].includes(merged.status)) bad.push(`status:${JSON.stringify(merged.status)}`);
+              if ('paymentReceivedBy' in merged && !strMax(merged.paymentReceivedBy, 120)) bad.push(`rcvBy:${typeof merged.paymentReceivedBy}`);
+              if ('paymentMethod' in merged && (typeof merged.paymentMethod !== 'string' || !['', 'upi', 'cash'].includes(merged.paymentMethod))) bad.push(`pm:${JSON.stringify(merged.paymentMethod)}`);
               if ('payments' in merged && (!Array.isArray(merged.payments) || merged.payments.length > 50 || (merged.payments.length > 0 && (typeof merged.payments[0] !== 'object' || merged.payments[0] === null)))) bad.push(`payments:${merged.payments === null ? 'null' : typeof merged.payments}`);
-              if ('paymentMethod' in merged && (typeof merged.paymentMethod !== 'string' || !['', 'upi', 'cash'].includes(merged.paymentMethod))) bad.push(`paymentMethod:${JSON.stringify(merged.paymentMethod)}`);
-              if ('paymentReceivedBy' in merged && (typeof merged.paymentReceivedBy !== 'string' || merged.paymentReceivedBy.length > 120)) bad.push(`paymentReceivedBy:${typeof merged.paymentReceivedBy}`);
+              if (!strMax(merged.notes, 1000)) bad.push(`notes:${typeof merged.notes}`);
+              if (!numOk(merged.reminderCount, 10000)) bad.push(`remCnt:${String(merged.reminderCount)}`);
+              if (!strMax(merged.lastReminderAt, 40)) bad.push(`lastRem:${typeof merged.lastReminderAt}`);
+              if (typeof merged.nextReminderDate !== 'string' || (merged.nextReminderDate !== '' && !SCHEMA_LIMITS.datePattern.test(merged.nextReminderDate))) bad.push(`nextRem:${JSON.stringify(merged.nextReminderDate)}`);
+              const diffKeys = Object.keys(patch).filter((k) => JSON.stringify((bd as Record<string, unknown>)[k]) !== JSON.stringify((patch as Record<string, unknown>)[k]));
               parts.push(
-                `bill=(status=${JSON.stringify(bd.status)},orgMatch=${String(bd.orgId === activeOrgId)},cAtTs=${String(bd.createdAt instanceof Timestamp)},bad=${bad.length ? bad.join(',') : 'none'})`
+                `b=(st=${JSON.stringify(bd.status)},orgOk=${String(bd.orgId === activeOrgId)},cAtTs=${String(bd.createdAt instanceof Timestamp)},cByOk=${String(typeof bd.createdBy === 'string' && SCHEMA_LIMITS.idPattern.test(bd.createdBy))},bad=${bad.length ? bad.join(',') : 'none'},diff=${diffKeys.join(',') || 'none'})`
               );
             } else {
-              parts.push('bill=MISSING');
+              parts.push('b=MISSING');
             }
           } catch (bErr) {
-            parts.push(`billReadErr=${bErr instanceof Error ? bErr.message : String(bErr)}`);
+            parts.push(`bErr=${bErr instanceof Error ? bErr.message : String(bErr)}`);
+          }
+          try {
+            await updateDoc(doc(db, 'organizations', activeOrgId, 'bills', existingBill.id), {
+              updatedAt: serverTimestamp(),
+            });
+            parts.push('probe=OK');
+          } catch (pErr) {
+            const pCode = typeof pErr === 'object' && pErr !== null && 'code' in pErr ? String((pErr as { code?: unknown }).code || '') : '';
+            parts.push(`probe=FAIL(${pCode || (pErr instanceof Error ? pErr.message : String(pErr))})`);
           }
           if (changedItems.length > 0) {
             const invChecks: string[] = [];
@@ -2236,8 +2271,17 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             parts.push(`billReadErr=${bErr instanceof Error ? bErr.message : String(bErr)}`);
           }
           parts.push(
-            `write=(paid=${applied.amountPaid},bal=${applied.balanceDue},status=${JSON.stringify(applied.status)},rcvLen=${nextReceivedBy.length},pm=${JSON.stringify(nextPaymentMethod)},nextRem=${JSON.stringify(applied.nextReminderDate)},payLen=${nextPayments.length},pay0Obj=${typeof nextPayments[0]})`
+            `ev=${String(auth?.currentUser?.emailVerified)}|write=(paid=${applied.amountPaid},bal=${applied.balanceDue},status=${JSON.stringify(applied.status)},rcvLen=${nextReceivedBy.length},pm=${JSON.stringify(nextPaymentMethod)},nextRem=${JSON.stringify(applied.nextReminderDate)},payLen=${nextPayments.length},pay0Obj=${typeof nextPayments[0]})`
           );
+          try {
+            await updateDoc(doc(db, 'organizations', activeOrgId, 'bills', bill.id), {
+              updatedAt: serverTimestamp(),
+            });
+            parts.push('probe=OK');
+          } catch (pErr) {
+            const pCode = typeof pErr === 'object' && pErr !== null && 'code' in pErr ? String((pErr as { code?: unknown }).code || '') : '';
+            parts.push(`probe=FAIL(${pCode || (pErr instanceof Error ? pErr.message : String(pErr))})`);
+          }
           diag = parts.join(' | ');
           console.error('recordPayment permission-denied diagnostics:', diag);
         }

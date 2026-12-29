@@ -280,32 +280,76 @@ service cloud.firestore {
     }
 
     function isValidBillPaymentUpdate(data, prev, orgId) {
+      let affected = data.diff(prev).affectedKeys();
       return data.orgId == orgId &&
         isValidId(data.orgId) &&
         (!('orgId' in prev) || data.orgId == prev.orgId) &&
         (!('createdBy' in prev) || data.createdBy == prev.createdBy) &&
         (!('createdAt' in prev) || data.createdAt == prev.createdAt) &&
         data.updatedAt == request.time &&
-        data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1000000000 &&
-        data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 1000000000 && data.amountPaid <= data.totalAmount + 0.01 &&
-        data.balanceDue is number && data.balanceDue >= 0 && data.balanceDue <= 1000000000 && data.balanceDue <= data.totalAmount + 0.01 &&
-        data.status is string && data.status in ['issued', 'partially_paid', 'paid'] &&
-        (!('paymentReceivedBy' in data) || isBoundedString(data.paymentReceivedBy, 120)) &&
-        (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod in ['', 'upi', 'cash'])) &&
-        (!('payments' in data) || (data.payments is list && data.payments.size() <= 50 && (data.payments.size() == 0 || data.payments[0] is map))) &&
-        (!('nextReminderDate' in data) || isOptionalDateString(data.nextReminderDate));
+        (!('totalAmount' in affected) || (data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1000000000)) &&
+        (!('amountPaid' in affected) || (data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 1000000000 && (!('totalAmount' in data) || !(data.totalAmount is number) || data.amountPaid <= data.totalAmount + 0.01))) &&
+        (!('balanceDue' in affected) || (data.balanceDue is number && data.balanceDue >= 0 && data.balanceDue <= 1000000000 && (!('totalAmount' in data) || !(data.totalAmount is number) || data.balanceDue <= data.totalAmount + 0.01))) &&
+        (!('status' in affected) || (data.status is string && data.status in ['issued', 'partially_paid', 'paid'])) &&
+        (!('paymentReceivedBy' in affected) || isBoundedString(data.paymentReceivedBy, 120)) &&
+        (!('paymentMethod' in affected) || (data.paymentMethod is string && data.paymentMethod in ['', 'upi', 'cash'])) &&
+        (!('payments' in affected) || (data.payments is list && data.payments.size() <= 50 && (data.payments.size() == 0 || data.payments[0] is map))) &&
+        (!('nextReminderDate' in affected) || isOptionalDateString(data.nextReminderDate));
+    }
+
+    function isValidBillUpdate(data, prev, orgId) {
+      let affected = data.diff(prev).affectedKeys();
+      return data.orgId == orgId &&
+        isValidId(data.orgId) &&
+        (!('orgId' in prev) || data.orgId == prev.orgId) &&
+        (!('createdBy' in prev) || data.createdBy == prev.createdBy) &&
+        (!('createdAt' in prev) || data.createdAt == prev.createdAt) &&
+        data.updatedAt == request.time &&
+        (!('billNumber' in affected) || isNonEmptyString(data.billNumber, 40)) &&
+        (!('customerId' in affected) || isValidId(data.customerId)) &&
+        (!('customerName' in affected) || isNonEmptyString(data.customerName, 120)) &&
+        (!('customerEmail' in affected) || isBoundedString(data.customerEmail, 254)) &&
+        (!('customerPhone' in affected) || isBoundedString(data.customerPhone, 120)) &&
+        (!('customerAddress' in affected) || isBoundedString(data.customerAddress, 300)) &&
+        (!('division' in affected) || isBoundedString(data.division, 80)) &&
+        (!('currency' in affected) || isValidCurrency(data.currency)) &&
+        (!('issueDate' in affected) || isValidDateString(data.issueDate)) &&
+        (!('dueDate' in affected) || isValidDateString(data.dueDate)) &&
+        (!('paymentTerms' in affected) || isBoundedString(data.paymentTerms, 40)) &&
+        (!('items' in affected) || (data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map)) &&
+        (!('subtotal' in affected) || (data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000000)) &&
+        (!('discountType' in affected) || (data.discountType is string && data.discountType in ['fixed', 'percent'])) &&
+        (!('discountValue' in affected) || (data.discountValue is number && data.discountValue >= 0 && data.discountValue <= 1000000000)) &&
+        (!('discountAmount' in affected) || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 1000000000)) &&
+        (!('taxRate' in affected) || (data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100)) &&
+        (!('taxAmount' in affected) || (data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 1000000000)) &&
+        (!('previousPendingAmount' in affected) || (data.previousPendingAmount is number && data.previousPendingAmount >= 0 && data.previousPendingAmount <= 1000000000)) &&
+        (!('previousPendingBillIds' in affected) || (data.previousPendingBillIds is list && data.previousPendingBillIds.size() <= 50 && (data.previousPendingBillIds.size() == 0 || isValidId(data.previousPendingBillIds[0])))) &&
+        (!('previousPendingBillNumbers' in affected) || isBoundedString(data.previousPendingBillNumbers, 200)) &&
+        (!('totalAmount' in affected) || (data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1000000000)) &&
+        (!('amountPaid' in affected) || (data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 1000000000 && (!('totalAmount' in data) || !(data.totalAmount is number) || data.amountPaid <= data.totalAmount + 0.01))) &&
+        (!('balanceDue' in affected) || (data.balanceDue is number && data.balanceDue >= 0 && data.balanceDue <= 1000000000 && (!('totalAmount' in data) || !(data.totalAmount is number) || data.balanceDue <= data.totalAmount + 0.01))) &&
+        (!('status' in affected) || (data.status is string && data.status in ['draft', 'issued', 'partially_paid', 'paid', 'void'])) &&
+        (!('paymentReceivedBy' in affected) || isBoundedString(data.paymentReceivedBy, 120)) &&
+        (!('paymentMethod' in affected) || (data.paymentMethod is string && data.paymentMethod in ['', 'upi', 'cash'])) &&
+        (!('payments' in affected) || (data.payments is list && data.payments.size() <= 50 && (data.payments.size() == 0 || data.payments[0] is map))) &&
+        (!('notes' in affected) || isBoundedString(data.notes, 1000)) &&
+        (!('reminderCount' in affected) || (data.reminderCount is number && data.reminderCount >= 0 && data.reminderCount <= 10000)) &&
+        (!('lastReminderAt' in affected) || isBoundedString(data.lastReminderAt, 40)) &&
+        (!('nextReminderDate' in affected) || isOptionalDateString(data.nextReminderDate));
     }
 
     function isValidBillReminderUpdate(data, prev, orgId) {
+      let affected = data.diff(prev).affectedKeys();
       return data.orgId == orgId &&
         isValidId(data.orgId) &&
         (!('orgId' in prev) || data.orgId == prev.orgId) &&
         (!('createdBy' in prev) || data.createdBy == prev.createdBy) &&
         (!('createdAt' in prev) || data.createdAt == prev.createdAt) &&
         data.updatedAt == request.time &&
-        data.reminderCount is number && data.reminderCount >= 0 && data.reminderCount <= 10000 &&
-        isBoundedString(data.lastReminderAt, 40) &&
-        isOptionalDateString(data.nextReminderDate);
+        (!('reminderCount' in affected) || (data.reminderCount is number && data.reminderCount >= 0 && data.reminderCount <= 10000)) &&
+        (!('lastReminderAt' in affected) || isBoundedString(data.lastReminderAt, 40)) &&
+        (!('nextReminderDate' in affected) || isOptionalDateString(data.nextReminderDate));
     }
 
     function isValidReminder(data, orgId) {
@@ -733,11 +777,7 @@ service cloud.firestore {
             // Terminal state lock: only org admins can modify voided bills or perform full admin edits
             (
               isOrgAdmin(orgId) &&
-              isValidBill(incoming(), orgId) &&
-              (!('orgId' in existing()) || incoming().orgId == existing().orgId) &&
-              (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
-              (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-              incoming().updatedAt == request.time &&
+              isValidBillUpdate(incoming(), existing(), orgId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
                 'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',
@@ -752,11 +792,7 @@ service cloud.firestore {
             (
               hasPermission(orgId, 'bills') &&
               (!('status' in existing()) || existing().status != 'void') &&
-              isValidBill(incoming(), orgId) &&
-              (!('orgId' in existing()) || incoming().orgId == existing().orgId) &&
-              (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
-              (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-              incoming().updatedAt == request.time &&
+              isValidBillUpdate(incoming(), existing(), orgId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
                 'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',

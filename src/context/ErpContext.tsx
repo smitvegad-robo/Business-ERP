@@ -1997,18 +1997,25 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
 
       const path = `organizations/${activeOrgId}/bills/${existingBill.id}`;
       try {
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'organizations', activeOrgId, 'bills', existingBill.id), {
-          ...patch,
-          updatedAt: serverTimestamp(),
-        });
-        for (const change of changedItems) {
-          batch.update(doc(db, 'organizations', activeOrgId, 'inventory', change.item.id), {
-            quantity: change.nextQuantity,
+        if (changedItems.length === 0) {
+          await updateDoc(doc(db, 'organizations', activeOrgId, 'bills', existingBill.id), {
+            ...patch,
             updatedAt: serverTimestamp(),
           });
+        } else {
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'organizations', activeOrgId, 'bills', existingBill.id), {
+            ...patch,
+            updatedAt: serverTimestamp(),
+          });
+          for (const change of changedItems) {
+            batch.update(doc(db, 'organizations', activeOrgId, 'inventory', change.item.id), {
+              quantity: change.nextQuantity,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
         }
-        await batch.commit();
         showToast(`Bill ${patch.billNumber} updated in shared ledger.${invSuffix}`);
         return updatedObj;
       } catch (err) {
@@ -2035,7 +2042,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
                         ? `map(bills=${JSON.stringify((perms as Record<string, unknown>).bills)},inv=${JSON.stringify((perms as Record<string, unknown>).inventory)})`
                         : typeof perms;
                 parts.push(
-                  `member=exists(role=${JSON.stringify(md.role)},uidMatch=${String(md.uid === user.uid)},authMatch=${String(auth?.currentUser?.uid === user.uid)},orgMatch=${String(md.orgId === activeOrgId)},perms=${permsKind})`
+                  `member=exists(role=${JSON.stringify(md.role)},uidMatch=${String(md.uid === user.uid)},orgMatch=${String(md.orgId === activeOrgId)},perms=${permsKind})`
                 );
               } else {
                 parts.push(`member=MISSING(${user.uid})`);
@@ -2048,26 +2055,22 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             const bSnap = await getDoc(doc(db, 'organizations', activeOrgId, 'bills', existingBill.id));
             if (bSnap.exists()) {
               const bd = bSnap.data();
-              const requiredKeys = [
-                'orgId', 'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
-                'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',
-                'items', 'subtotal', 'discountType', 'discountValue', 'discountAmount', 'taxRate',
-                'taxAmount', 'totalAmount', 'amountPaid', 'balanceDue', 'status', 'notes',
-                'reminderCount', 'lastReminderAt', 'nextReminderDate', 'createdBy', 'createdAt', 'updatedAt',
-              ];
-              const allowedKeys = new Set([
-                ...requiredKeys,
-                'previousPendingAmount', 'previousPendingBillIds', 'previousPendingBillNumbers',
-                'paymentReceivedBy', 'paymentMethod', 'payments',
-              ]);
-              const mergedKeys = new Set([...Object.keys(bd), ...Object.keys(patch), 'updatedAt']);
-              const missingKeys = requiredKeys.filter((k) => !mergedKeys.has(k));
-              const extraKeys = [...mergedKeys].filter((k) => !allowedKeys.has(k));
+              const merged: Record<string, unknown> = { ...bd, ...patch };
+              const bad: string[] = [];
+              if (typeof merged.billNumber !== 'string' || merged.billNumber.length < 1 || merged.billNumber.length > 40) bad.push(`billNumber:${typeof merged.billNumber}`);
+              if (typeof merged.customerId !== 'string' || !SCHEMA_LIMITS.idPattern.test(merged.customerId)) bad.push(`customerId:${String(merged.customerId)}`);
+              if (typeof merged.customerName !== 'string' || merged.customerName.length < 1 || merged.customerName.length > 120) bad.push(`customerName:${typeof merged.customerName}`);
+              if (typeof merged.issueDate !== 'string' || !SCHEMA_LIMITS.datePattern.test(merged.issueDate)) bad.push(`issueDate:${String(merged.issueDate)}`);
+              if (typeof merged.dueDate !== 'string' || !SCHEMA_LIMITS.datePattern.test(merged.dueDate)) bad.push(`dueDate:${String(merged.dueDate)}`);
+              if (!Array.isArray(merged.items) || merged.items.length < 1 || merged.items.length > 50 || typeof merged.items[0] !== 'object' || merged.items[0] === null) bad.push(`items:${typeof merged.items}`);
+              if (typeof merged.reminderCount !== 'number') bad.push(`reminderCount:${typeof merged.reminderCount}`);
+              if (typeof merged.lastReminderAt !== 'string' || merged.lastReminderAt.length > 40) bad.push(`lastReminderAt:${typeof merged.lastReminderAt}`);
+              if (typeof merged.nextReminderDate !== 'string' || (merged.nextReminderDate !== '' && !SCHEMA_LIMITS.datePattern.test(merged.nextReminderDate))) bad.push(`nextReminderDate:${JSON.stringify(merged.nextReminderDate)}`);
+              if ('payments' in merged && (!Array.isArray(merged.payments) || merged.payments.length > 50 || (merged.payments.length > 0 && (typeof merged.payments[0] !== 'object' || merged.payments[0] === null)))) bad.push(`payments:${merged.payments === null ? 'null' : typeof merged.payments}`);
+              if ('paymentMethod' in merged && (typeof merged.paymentMethod !== 'string' || !['', 'upi', 'cash'].includes(merged.paymentMethod))) bad.push(`paymentMethod:${JSON.stringify(merged.paymentMethod)}`);
+              if ('paymentReceivedBy' in merged && (typeof merged.paymentReceivedBy !== 'string' || merged.paymentReceivedBy.length > 120)) bad.push(`paymentReceivedBy:${typeof merged.paymentReceivedBy}`);
               parts.push(
-                `bill=(status=${JSON.stringify(bd.status)},orgMatch=${String(bd.orgId === activeOrgId)},cAtTs=${String(bd.createdAt instanceof Timestamp)},cByOk=${String(typeof bd.createdBy === 'string' && SCHEMA_LIMITS.idPattern.test(bd.createdBy))},custIdOk=${String(SCHEMA_LIMITS.idPattern.test(patch.customerId))},missing=${missingKeys.length ? missingKeys.join(',') : 'none'},extra=${extraKeys.length ? extraKeys.join(',') : 'none'})`
-              );
-              parts.push(
-                `write=(status=${JSON.stringify(patch.status)},total=${patch.totalAmount},paid=${patch.amountPaid},bal=${patch.balanceDue},items=${patch.items.length},payLen=${sanitizedPayments ? sanitizedPayments.length : 'skip'},invChanges=${changedItems.length})`
+                `bill=(status=${JSON.stringify(bd.status)},orgMatch=${String(bd.orgId === activeOrgId)},cAtTs=${String(bd.createdAt instanceof Timestamp)},bad=${bad.length ? bad.join(',') : 'none'})`
               );
             } else {
               parts.push('bill=MISSING');

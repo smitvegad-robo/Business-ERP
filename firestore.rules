@@ -279,33 +279,8 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidBillPaymentUpdate(data, prev, orgId) {
-      let affected = data.diff(prev).affectedKeys();
-      return data.orgId == orgId &&
-        isValidId(data.orgId) &&
-        (!('orgId' in prev) || data.orgId == prev.orgId) &&
-        (!('createdBy' in prev) || data.createdBy == prev.createdBy) &&
-        (!('createdAt' in prev) || data.createdAt == prev.createdAt) &&
-        data.updatedAt == request.time &&
-        (!('totalAmount' in affected) || (data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1000000000)) &&
-        (!('amountPaid' in affected) || (data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 1000000000 && (!('totalAmount' in data) || !(data.totalAmount is number) || data.amountPaid <= data.totalAmount + 0.01))) &&
-        (!('balanceDue' in affected) || (data.balanceDue is number && data.balanceDue >= 0 && data.balanceDue <= 1000000000 && (!('totalAmount' in data) || !(data.totalAmount is number) || data.balanceDue <= data.totalAmount + 0.01))) &&
-        (!('status' in affected) || (data.status is string && data.status in ['issued', 'partially_paid', 'paid'])) &&
-        (!('paymentReceivedBy' in affected) || isBoundedString(data.paymentReceivedBy, 120)) &&
-        (!('paymentMethod' in affected) || (data.paymentMethod is string && data.paymentMethod in ['', 'upi', 'cash'])) &&
-        (!('payments' in affected) || (data.payments is list && data.payments.size() <= 50 && (data.payments.size() == 0 || data.payments[0] is map))) &&
-        (!('nextReminderDate' in affected) || isOptionalDateString(data.nextReminderDate));
-    }
-
-    function isValidBillUpdate(data, prev, orgId) {
-      let affected = data.diff(prev).affectedKeys();
-      return data.orgId == orgId &&
-        isValidId(data.orgId) &&
-        (!('orgId' in prev) || data.orgId == prev.orgId) &&
-        (!('createdBy' in prev) || data.createdBy == prev.createdBy) &&
-        (!('createdAt' in prev) || data.createdAt == prev.createdAt) &&
-        data.updatedAt == request.time &&
-        (!('billNumber' in affected) || isNonEmptyString(data.billNumber, 40)) &&
+    function areChangedBillFieldsValid(data, affected) {
+      return (!('billNumber' in affected) || isNonEmptyString(data.billNumber, 40)) &&
         (!('customerId' in affected) || isValidId(data.customerId)) &&
         (!('customerName' in affected) || isNonEmptyString(data.customerName, 120)) &&
         (!('customerEmail' in affected) || isBoundedString(data.customerEmail, 254)) &&
@@ -339,17 +314,53 @@ service cloud.firestore {
         (!('nextReminderDate' in affected) || isOptionalDateString(data.nextReminderDate));
     }
 
-    function isValidBillReminderUpdate(data, prev, orgId) {
+    function canUpdateBill(data, prev, orgId) {
       let affected = data.diff(prev).affectedKeys();
+      let isAdmin = isOrgAdmin(orgId);
+      let canBills = isAdmin || hasPermission(orgId, 'bills');
+      let canReminders = canBills || hasPermission(orgId, 'reminders');
+      let isVoid = 'status' in prev && prev.status == 'void';
       return data.orgId == orgId &&
         isValidId(data.orgId) &&
         (!('orgId' in prev) || data.orgId == prev.orgId) &&
         (!('createdBy' in prev) || data.createdBy == prev.createdBy) &&
         (!('createdAt' in prev) || data.createdAt == prev.createdAt) &&
         data.updatedAt == request.time &&
-        (!('reminderCount' in affected) || (data.reminderCount is number && data.reminderCount >= 0 && data.reminderCount <= 10000)) &&
-        (!('lastReminderAt' in affected) || isBoundedString(data.lastReminderAt, 40)) &&
-        (!('nextReminderDate' in affected) || isOptionalDateString(data.nextReminderDate));
+        areChangedBillFieldsValid(data, affected) && (
+          // Admin full edit (including voided bills & reminder counters) or voiding a bill
+          (
+            isAdmin &&
+            affected.hasOnly([
+              'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+              'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',
+              'items', 'subtotal', 'discountType', 'discountValue', 'discountAmount',
+              'taxRate', 'taxAmount', 'previousPendingAmount', 'previousPendingBillIds',
+              'previousPendingBillNumbers', 'totalAmount', 'amountPaid', 'balanceDue',
+              'status', 'paymentReceivedBy', 'paymentMethod', 'payments', 'notes',
+              'reminderCount', 'lastReminderAt', 'nextReminderDate', 'updatedAt'
+            ])
+          ) ||
+          // Non-void bill edit or payment recording for users with 'bills' permission
+          (
+            canBills &&
+            !isVoid &&
+            affected.hasOnly([
+              'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+              'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',
+              'items', 'subtotal', 'discountType', 'discountValue', 'discountAmount',
+              'taxRate', 'taxAmount', 'previousPendingAmount', 'previousPendingBillIds',
+              'previousPendingBillNumbers', 'totalAmount', 'amountPaid', 'balanceDue', 'status',
+              'paymentReceivedBy', 'paymentMethod', 'payments', 'notes', 'nextReminderDate', 'updatedAt'
+            ])
+          ) ||
+          // Reminder-only update on non-void, non-paid bills
+          (
+            canReminders &&
+            !isVoid &&
+            (!('status' in prev) || prev.status != 'paid') &&
+            affected.hasOnly(['reminderCount', 'lastReminderAt', 'nextReminderDate', 'updatedAt'])
+          )
+        );
     }
 
     function isValidReminder(data, orgId) {
@@ -742,67 +753,8 @@ service cloud.firestore {
           hasPermission(orgId, 'bills');
         allow update: if isVerifiedUser() &&
           isValidId(orgId) &&
-          isValidId(billId) && (
-            // Action: Record payment / settle invoice / update payment info (non-void bills)
-            (
-              (!('status' in existing()) || existing().status != 'void') &&
-              (isOrgAdmin(orgId) || hasPermission(orgId, 'bills')) &&
-              isValidBillPaymentUpdate(incoming(), existing(), orgId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'amountPaid', 'balanceDue', 'status', 'paymentReceivedBy', 'paymentMethod',
-                'payments', 'nextReminderDate', 'updatedAt'
-              ])
-            ) ||
-            // Action: Log or schedule payment reminder on bill
-            (
-              (!('status' in existing()) || (existing().status != 'void' && existing().status != 'paid')) &&
-              (isOrgAdmin(orgId) || hasPermission(orgId, 'reminders') || hasPermission(orgId, 'bills')) &&
-              isValidBillReminderUpdate(incoming(), existing(), orgId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'reminderCount', 'lastReminderAt', 'nextReminderDate', 'updatedAt'
-              ])
-            ) ||
-            // Action: Org admin voiding a bill (including legacy bills missing optional metadata)
-            (
-              isOrgAdmin(orgId) &&
-              incoming().orgId == orgId &&
-              (!('orgId' in existing()) || incoming().orgId == existing().orgId) &&
-              (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
-              (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-              incoming().updatedAt == request.time &&
-              incoming().status == 'void' &&
-              (!('nextReminderDate' in incoming()) || isOptionalDateString(incoming().nextReminderDate)) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'nextReminderDate', 'updatedAt'])
-            ) ||
-            // Terminal state lock: only org admins can modify voided bills or perform full admin edits
-            (
-              isOrgAdmin(orgId) &&
-              isValidBillUpdate(incoming(), existing(), orgId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
-                'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',
-                'items', 'subtotal', 'discountType', 'discountValue', 'discountAmount',
-                'taxRate', 'taxAmount', 'previousPendingAmount', 'previousPendingBillIds',
-                'previousPendingBillNumbers', 'totalAmount', 'amountPaid', 'balanceDue',
-                'status', 'paymentReceivedBy', 'paymentMethod', 'payments', 'notes',
-                'reminderCount', 'lastReminderAt', 'nextReminderDate', 'updatedAt'
-              ])
-            ) ||
-            // Action: Edit non-void bill details (items, customer, dates, numbers, totals, payment info)
-            (
-              hasPermission(orgId, 'bills') &&
-              (!('status' in existing()) || existing().status != 'void') &&
-              isValidBillUpdate(incoming(), existing(), orgId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'billNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
-                'customerAddress', 'division', 'currency', 'issueDate', 'dueDate', 'paymentTerms',
-                'items', 'subtotal', 'discountType', 'discountValue', 'discountAmount',
-                'taxRate', 'taxAmount', 'previousPendingAmount', 'previousPendingBillIds',
-                'previousPendingBillNumbers', 'totalAmount', 'amountPaid', 'balanceDue', 'status',
-                'paymentReceivedBy', 'paymentMethod', 'payments', 'notes', 'nextReminderDate', 'updatedAt'
-              ])
-            )
-          );
+          isValidId(billId) &&
+          canUpdateBill(incoming(), existing(), orgId);
         allow delete: if isVerifiedUser() && isValidId(orgId) && isValidId(billId) && isOrgAdmin(orgId);
       }
 
